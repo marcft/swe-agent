@@ -1,8 +1,8 @@
 {
- "relay_usd": 15.72,
- "relay_requests": 4027,
+ "relay_usd": 20.87,
+ "relay_requests": 5182,
  "recon_direct_usd_upper": 1.29,
- "total_usd": 17.01,
+ "total_usd": 22.16,
  "budget_usd": 170.0,
- "used_frac": 0.1
+ "used_frac": 0.13
 }

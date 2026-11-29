@@ -5,16 +5,18 @@ CS2680 Assignment 3 "harness competition". The harness fixes real repository iss
 black-box model API and is judged on three numbers at once: tasks solved, dollars per solved
 task, and wall-clock seconds per solved task.
 
-**Status: design stage.** The design and the build brief are written; no harness code has been
-written and nothing has been run. See `NOTES.md` for the current state.
+**Status: built and measured.** The harness is in `assignment3/starter_code/src/`. `REPORT.md`
+has the results, `experiments/ROUNDS.md` the experiment log, `NOTES.md` the running state.
 
 ## The idea
 
-A verified race. On each task, two or three cheap-model attempts run side by side; the hidden
-tests decide which patch stands; a tightly bounded expert model steps in on a timer or a failed
-grading. Cheap attempts absorb the easy tasks, so expert spend goes only where it is needed, and
-the parallelism keeps the cascade from costing time. `docs/DESIGN.md` has the full reasoning,
-the evidence it rests on, and the conditions under which parts of it should be dropped.
+A ladder with the hidden tests as the judge. Each task first gets one attempt by the cheap
+model, bounded by time. Its patch is graded; if it passes, the task is done for a fraction of a
+cent. Only if it fails does the expert model start, from a clean tree, with a real budget and up
+to two repair rounds that are told what the failing counts most likely mean. The starting design
+in `docs/DESIGN.md` (parallel cheap candidates, expert on a timer, hand-over of near-miss diffs)
+was built first, measured, and replaced where the measurements disagreed; `experiments/ROUNDS.md`
+records each step.
 
 ## Layout
 
@@ -24,8 +26,11 @@ the evidence it rests on, and the conditions under which parts of it should be d
 | `docs/DESIGN.md` | Design document: assignment rules, targets, evidence, design, iteration plan, risks |
 | `CLAUDE.md` | Working rules for agents in this repository |
 | `NOTES.md` | Running state: verified facts, decisions, next steps |
-| `scripts/` | Setup: fetch the course starter, start Docker, API relay, environment |
-| `assignment3/starter_code/src/` | The harness (tracked once written; the course runner around it is fetched, not committed) |
+| `REPORT.md` | Results: metrics, baselines, per-task table, what was kept and reverted |
+| `experiments/` | `ROUNDS.md` (hypotheses and decisions), `results.tsv` (every scored run), `split.json` |
+| `notes/` | `RECON.md` and the raw recon records |
+| `scripts/` | Setup (starter fetch, Docker, API relay), local evaluation (`dev_run.py`, `score_run.py`), tools |
+| `assignment3/starter_code/src/` | The harness (the course runner around it is fetched, not committed) |
 
 ## Getting started
 
