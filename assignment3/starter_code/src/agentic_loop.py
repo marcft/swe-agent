@@ -305,8 +305,12 @@ class TaskRunner:
             for n in list(self.running):
                 if self.attempts[n].sb.workdir == self.sb.workdir:
                     self.attempts[n].cancel.set()
-            self.sb.sh("git reset -q --hard HEAD 2>&1; git clean -fdq 2>&1", 120)
+            left = self.sb.sh('rm -f "$(git rev-parse --git-dir)/index.lock"; git reset -q --hard HEAD 2>&1; '
+                              "git clean -fdq 2>&1; git status --porcelain | head -3", 120)
             tree = self.sb
+            if left.strip():                           # could not be cleaned: a fresh worktree instead
+                self.log.event("reset_incomplete", output=left[-300:])
+                tree = self._tree("x0") or self.sb
         self.log.event("expert_start", tree=tree.workdir, after=round(time.time() - self.t0, 1), brief=brief[:6000])
         self._launch(Attempt("x0", "expert", self.task, tree, self._pack_for(tree), self.env,
                              cfg["expert_steps"], cfg["expert_secs"], brief))

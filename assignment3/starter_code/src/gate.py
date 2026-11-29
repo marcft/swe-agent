@@ -46,19 +46,19 @@ def build_patch(sb, base: str, task_text: str = ""):
     The patch is produced by git into a file and fetched as bytes, so it is exactly what
     `git apply` expects whatever the files contain; undecodable bytes survive as surrogates."""
     git = "git -c core.quotePath=false"
-    out = sb.exec(f"git add -N -- . >/dev/null 2>&1; {git} diff --name-status --no-renames -z {base} -- 2>/dev/null", 90).get("output", "")
+    out = sb.exec(f"git add -N --ignore-errors -- . >/dev/null 2>&1; {git} diff --name-status --no-renames -z {base} -- 2>/dev/null", 90).get("output", "")
     fields = out.split("\0")
     changed = [(fields[i], fields[i + 1]) for i in range(0, len(fields) - 1, 2) if re.match(r"^[AMDT]$", fields[i])]
     kept, skipped = [], []
     added = [p for st, p in changed if st == "A"]
     sizes = {}
     if added:                         # size and executable magic of new files, one round trip
-        probe = "\n".join(f"printf '%s %s\\n' \"$(wc -c < {shlex.quote(p)} 2>/dev/null)\" \"$(head -c 4 {shlex.quote(p)} 2>/dev/null | od -An -tx1 | tr -d ' \\n')\""
-                          for p in added[:200])
-        lines = sb.exec(probe, 60).get("output", "").splitlines()
-        for p, ln in zip(added, lines):
+        probe = "\n".join(f"{{ printf '%s %s %s\\n' {i} \"$(wc -c < {shlex.quote(p)})\" \"$(head -c 4 {shlex.quote(p)} | od -An -tx1 | tr -d ' \\n')\"; }} 2>/dev/null"
+                          for i, p in enumerate(added[:200]))
+        for ln in sb.exec(probe, 60).get("output", "").splitlines():
             parts = ln.split()
-            sizes[p] = (int(parts[0]) if parts and parts[0].isdigit() else 0, parts[1] if len(parts) > 1 else "")
+            if len(parts) >= 2 and parts[0].isdigit() and int(parts[0]) < len(added) and parts[1].isdigit():
+                sizes[added[int(parts[0])]] = (int(parts[1]), parts[2] if len(parts) > 2 else "")
     for st, path in changed:
         segs = path.split("/")
         size, magic = sizes.get(path, (0, ""))
@@ -76,7 +76,9 @@ def build_patch(sb, base: str, task_text: str = ""):
         return "", kept, skipped
     files = " ".join(shlex.quote(p) for _, p in kept)
     tmp = f"/work/.a3-{abs(hash((sb.workdir, files))) % 10**10}.diff"
-    sb.exec(f"mkdir -p /work; {git} diff --binary --no-renames {base} -- {files} > {tmp} 2>/dev/null", 120)
+    # the trailing reset drops the intent-to-add entries again: they would make the agent's own `git stash` fail
+    sb.exec(f"mkdir -p /work; {git} diff --binary --no-renames {base} -- {files} > {tmp} 2>/dev/null; "
+            "git reset -q >/dev/null 2>&1", 120)
     try:
         patch = sb.read_bytes(tmp).decode("utf-8", errors="surrogateescape")
     finally:

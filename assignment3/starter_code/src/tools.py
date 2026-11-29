@@ -39,47 +39,64 @@ TOOLS = [
 ]
 
 GIT_ALLOWED = {"status", "diff", "add", "apply", "stash", "checkout", "restore", "grep", "ls-files", "mv", "rm",
-               "rev-parse", "reset", "clean", "init", "config", "check-ignore"}
-GIT_REV_ARGS = {"diff", "checkout", "restore", "reset", "rev-parse", "stash"}      # subcommands that accept a revision
-# `git`, also as /usr/bin/git, followed by its global options, then the subcommand and its arguments
-_GIT = re.compile(r"(?:^|[\s;&|(`'\"])(?:[\w./-]*/)?git((?:\s+(?:-[cC]\s+\S+|--?[\w-]+(?:[=\s]\S+)?))*?)\s+([a-z][\w-]*)([^;&|\n]*)")
-_GIT_GLOBAL_BAD = re.compile(r"(^|\s)(-C\b|--git-dir|--work-tree|--namespace)")
-_REV = re.compile(r"(--all\b|--reflog|--walk-reflogs|--source|[0-9a-f]*\d[0-9a-f]*(?<=[0-9a-f]{7})(\s|$|[:^~.])|"
-                  r"HEAD[~^@]|@[~^{]|ORIG_HEAD|FETCH_HEAD|MERGE_HEAD|origin/|refs/|stash@|\.\.)")
-_DOT_GIT = re.compile(r"(^|[\s'\"=/(])\.git(/|$|[\s'\";&|)])")
+               "rev-parse", "reset", "clean", "init", "config", "check-ignore", "version", "help", "show"}
+GIT_REV_ARGS = {"diff", "checkout", "restore", "reset", "rev-parse"}      # subcommands whose bare words may be revisions
+# `git` as a command word (also /usr/bin/git), its global options, the subcommand, its arguments
+_GIT = re.compile(r"(?:^|[\s;&|(`])(?:/[\w./-]*bin/)?git((?:\s+(?:-[cC]\s+\S+|--?[\w-]+(?:=\S+)?))*)\s+([a-z][\w-]*)([^;&|\n]*)")
+_GIT_GLOBAL_BAD = re.compile(r"(^|\s)(--git-dir|--work-tree|--namespace)")
+_REV = re.compile(r"(--all\b|--reflog|--walk-reflogs|--source|--with-tree|HEAD[~^@]|@[~^{]|ORIG_HEAD|FETCH_HEAD|MERGE_HEAD|"
+                  r"origin/|upstream/|refs/|stash@|\w\.\.\.?\w)")
+# reading inside .git: a path into it, or a command pointed at the directory itself
+_DOT_GIT = re.compile(r"(^|[\s'\"=/(])\.git/\w|\b(cd|ls|cat|tree|du|less|head|tail)\s+(\S*/)?\.git(\s|$|[;&|)])")
+_HEREDOC = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n.*?\n\s*\1\b", re.S)
+_QUOTED = re.compile(r"'[^']*\s[^']*'|\"[^\"]*\s[^\"]*\"")     # quoted text with a space in it: a pattern or a message
 _PATHISH = re.compile(r"^(\.|[\w@.+-]*/[^\s]*|[\w@+-][\w@.+-]*\.[A-Za-z][\w]{0,5})$")
 HISTORY_REFUSAL = ("Refused: git history and other refs are not available in this task. Work from the files as "
-                   "they are; `git status`, `git diff`, `git grep`, `git stash` and `git checkout -- <path>` are allowed.")
+                   "they are; `git status`, `git diff`, `git grep`, `git stash`, `git show HEAD:<path>` and "
+                   "`git checkout -- <path>` are allowed.")
+PATHSPEC_HINT = (" If that word is a file or directory, put it after `--` (for example `git diff -- src`).")
 
 
-def _git_args_ok(sub: str, rest: str) -> bool:
-    """Arguments of a revision-taking subcommand: options, HEAD, and paths only."""
-    if _REV.search(rest):
-        return False
-    before, sep, _after = (rest + " ").partition(" -- ")
+def _git_args_ok(sub: str, rest: str) -> str:
+    """'' if the arguments name only options, HEAD and paths; else why not ('rev' or 'word')."""
+    before, _sep, _after = (rest + " ").partition(" -- ")
+    if _REV.search(before):
+        return "rev"
     for tok in before.split():
         tok = tok.strip("'\"")
-        if not tok or tok.startswith("-") or tok in ("HEAD", "--", "push", "pop", "apply", "drop", "list", "save", "clear"):
-            continue
-        if tok.startswith(">") or tok.startswith("2>") or tok.startswith("<"):
+        if tok[:1] in (">", "<", "|") or tok.startswith("2>"):
             break                                        # shell redirection: the git arguments ended
-        if sub == "stash" and tok in ("show", "branch"):
-            return False
+        if not tok or tok.startswith("-") or tok == "HEAD":
+            continue
+        if re.fullmatch(r"[0-9a-f]{7,40}", tok) and re.search(r"\d", tok):
+            return "rev"                                 # a commit id
         if not _PATHISH.match(tok) or re.fullmatch(r"v?\d+(\.\d+)*", tok):
-            return False                                 # a bare word here is a branch or tag name
-    return True
+            return "word"                                # a bare word here could be a branch or tag name
+    return ""
 
 
 def history_guard(command: str) -> str:
-    """'' if the command may run, else the refusal text."""
-    if _DOT_GIT.search(command) or re.search(r"\bGIT_(DIR|WORK_TREE)\b", command):
+    """'' if the command may run, else the refusal text. Text that is only data (here-document
+    bodies, quoted search patterns) is not judged."""
+    code = _QUOTED.sub("''", _HEREDOC.sub("", command))
+    if _DOT_GIT.search(code) or re.search(r"\bGIT_(DIR|WORK_TREE)=", code) \
+            or re.search(r"(?:^|[\s;&|(`])git\s[^;&|\n]*--(git-dir|work-tree|namespace)\b", code):
         return HISTORY_REFUSAL
-    for m in _GIT.finditer(command):
+    for m in _GIT.finditer(code):
         glob, sub, rest = m.group(1), m.group(2), m.group(3)
         if sub not in GIT_ALLOWED or _GIT_GLOBAL_BAD.search(glob):
             return HISTORY_REFUSAL
-        if sub in GIT_REV_ARGS and not _git_args_ok(sub, rest):
-            return HISTORY_REFUSAL + (" To discard changes to a file use `git checkout -- <path>`." if sub == "checkout" else "")
+        if sub == "show":                                # only a file as of the checked-out commit
+            orig = _GIT.search(_HEREDOC.sub("", command), m.start())
+            if not re.match(r"^\s+['\"]?HEAD:[^\s'\"]+['\"]?\s*($|[>|])", (orig.group(3) if orig else rest) + " "):
+                return HISTORY_REFUSAL
+            continue
+        if sub in ("grep", "ls-files", "stash") and _REV.search(rest):
+            return HISTORY_REFUSAL
+        if sub in GIT_REV_ARGS:
+            why = _git_args_ok(sub, rest)
+            if why:
+                return HISTORY_REFUSAL + (PATHSPEC_HINT if why == "word" else "")
     return ""
 
 
@@ -130,12 +147,17 @@ class Toolbox:
         """-> (text for the model, is_error)"""
         try:
             if name == "bash":
-                return self.bash(args)
-            if name == "view":
-                return self.view(args)
-            if name == "edit":
-                return self.edit(args)
-            return f"unknown tool {name!r}; the tools are bash, view, edit, submit", True
+                text, err = self.bash(args)
+            elif name == "view":
+                text, err = self.view(args)
+            elif name == "edit":
+                text, err = self.edit(args)
+            else:
+                return f"unknown tool {name!r}; the tools are bash, view, edit, submit", True
+            # bytes of a non-UTF-8 file arrive as lone surrogates; they cannot be sent to the model or logged
+            return text.encode("utf-8", "replace").decode("utf-8"), err
+        except PermissionError as e:
+            return str(e), True
         except Exception as e:               # SandboxPathError (model-visible refusals) and transport errors
             return f"{type(e).__name__}: {e}", True
 

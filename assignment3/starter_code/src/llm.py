@@ -119,8 +119,9 @@ class LLM:
                 data = json.loads(raw)
             except ValueError:
                 data = {"error": {"message": raw[:300]}}
-            if isinstance(data, dict):
-                data["_retry_after"] = _seconds(e.headers.get("retry-after"))
+            if not isinstance(data, dict):
+                data = {"error": {"message": str(data)[:300]}}
+            data["_retry_after"] = _seconds(e.headers.get("retry-after"))
             return e.code, data
 
 
@@ -179,7 +180,7 @@ class Chat:
                 return reply
             last = f"HTTP {status}: {err}"[:300]
             attempt += 1
-            if status == 400 and self._negotiate(err):
+            if status in (400, 422) and self._negotiate(err):
                 continue                                 # same request minus a parameter the API refuses
             if status not in RETRY_STATUS and status != 0:
                 raise LLMError(last)
@@ -199,12 +200,16 @@ class Chat:
     def _negotiate(self, err: str) -> bool:
         """A 400 that names an optional parameter: stop sending it to this model, try again."""
         text = (err or "").lower()
-        if "max_tokens" in text and "max_completion_tokens" not in text and self.max_tokens > 2048:
+        about_limit = "max_tokens" in text or "max_completion_tokens" in text or "context length" in text
+        too_big = any(w in text for w in ("too large", "too high", "maximum", "at most", "exceed", "less than or equal"))
+        if about_limit and too_big and self.max_tokens > 2048:
             self.max_tokens //= 2                        # an output limit above what this model allows
             self.llm.max_tokens[self.model] = self.max_tokens
             return True
-        for name, needles in (("effort", ("effort", "output_config")), ("auto_cache", ("cache_control",)),
-                              ("max_tokens", ("max_completion_tokens",))):
+        if "max_completion_tokens" in text and not too_big and "max_tokens" not in self._dropped():
+            self._dropped().add("max_tokens")            # this API wants the newer parameter name
+            return True
+        for name, needles in (("effort", ("effort", "output_config")), ("auto_cache", ("cache_control",))):
             if name not in self._dropped() and any(n in text for n in needles):
                 self._dropped().add(name)
                 return True
@@ -290,6 +295,12 @@ class CompletionsChat(Chat):
             entry["tool_calls"] = stored
         self.messages.append(entry)
         u = resp.usage
+        if not (getattr(u, "prompt_tokens", 0) or 0):    # an API that reports no usage must not look free
+            sent = sum(len(str(m.get("content") or "")) + len(str(m.get("tool_calls") or "")) for m in kw["messages"])
+            said = len(msg.content or "") + sum(len(c.function.arguments or "") for c in raw_calls)
+            usage = {"input": sent // 3, "cached": 0, "output": said // 3 + 1}
+            stop = {"tool_calls": "tool_use", "length": "max_tokens", "stop": "end_turn"}.get(choice.finish_reason, choice.finish_reason or "")
+            return 200, "", Reply(msg.content or "", calls, usage, stop, 0.0)
         prompt = getattr(u, "prompt_tokens", 0) or 0
         details = getattr(u, "prompt_tokens_details", None)
         cached = (getattr(details, "cached_tokens", 0) or 0) if details is not None else 0
