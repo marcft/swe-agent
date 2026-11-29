@@ -75,6 +75,7 @@ class LLM:
         self.key = os.environ["CS2680_API_KEY"]
         self.transport = cfg["transport"]
         self.dropped = {}                 # model id -> request parameters the API refused
+        self.max_tokens = {}              # model id -> output limit, once the API has refused the configured one
         self._lock = threading.Lock()
         self._openai = None
 
@@ -130,6 +131,7 @@ class Chat:
         self.llm, self.tier, self.system, self.tools = llm, tier, system, tools
         self.model = model_id(tier)
         self.effort = llm.cfg.get(f"effort_{tier}", "")
+        self.max_tokens = llm.max_tokens.get(self.model, llm.cfg["max_tokens"])
         self.messages = []
         self.cancel = None                # threading.Event set by the owner to stop this chat
         self.n_calls = 0
@@ -197,6 +199,10 @@ class Chat:
     def _negotiate(self, err: str) -> bool:
         """A 400 that names an optional parameter: stop sending it to this model, try again."""
         text = (err or "").lower()
+        if "max_tokens" in text and "max_completion_tokens" not in text and self.max_tokens > 2048:
+            self.max_tokens //= 2                        # an output limit above what this model allows
+            self.llm.max_tokens[self.model] = self.max_tokens
+            return True
         for name, needles in (("effort", ("effort", "output_config")), ("auto_cache", ("cache_control",)),
                               ("max_tokens", ("max_completion_tokens",))):
             if name not in self._dropped() and any(n in text for n in needles):
@@ -217,8 +223,8 @@ class MessagesChat(Chat):
         self.messages.append({"role": "user", "content": content})
 
     def _once(self, timeout: float):
-        cfg, dropped = self.llm.cfg, self._dropped()
-        body = {"model": self.model, "max_tokens": cfg["max_tokens"], "messages": self.messages,
+        dropped = self._dropped()
+        body = {"model": self.model, "max_tokens": self.max_tokens, "messages": self.messages,
                 "system": [{"type": "text", "text": self.system, "cache_control": {"type": "ephemeral"}}],
                 "tools": [{"name": t["name"], "description": t["description"], "input_schema": t["parameters"]}
                           for t in self.tools]}
@@ -256,10 +262,10 @@ class CompletionsChat(Chat):
 
     def _once(self, timeout: float):
         import openai
-        cfg, dropped = self.llm.cfg, self._dropped()
+        dropped = self._dropped()
         kw = {"model": self.model, "messages": [{"role": "system", "content": self.system}] + self.messages,
               "tools": [{"type": "function", "function": t} for t in self.tools]}
-        kw["max_completion_tokens" if "max_tokens" in dropped else "max_tokens"] = cfg["max_tokens"]
+        kw["max_completion_tokens" if "max_tokens" in dropped else "max_tokens"] = self.max_tokens
         if self.effort and "effort" not in dropped:
             kw["reasoning_effort"] = self.effort
         try:

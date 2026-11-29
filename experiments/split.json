@@ -64,5 +64,13 @@
     "a4_19"
   ],
   "disk_note": "The 30 task images need ~113 GB unpacked and the session has ~60 GB, so the tuning set is held on disk in two batches chosen by image size alone (shared layers per repository): tuning_main (15) and tuning_heavy (5: the three protonmail/webclients images, the largest teleport and the largest flipt image). A full tuning pass is one run on each batch; the held-out set fits as one batch.",
-  "smoke_note": "One task per language from tuning_main. The Go task first drawn (a4_07) sits in the heavy disk batch and was replaced by a4_03."
+  "smoke_note": "One task per language from tuning_main. The Go task first drawn (a4_07) sits in the heavy disk batch and was replaced by a4_03.",
+  "a3_starter": [
+    "a3_00",
+    "a3_01",
+    "a3_02",
+    "a3_03",
+    "a3_04"
+  ],
+  "a3_starter_note": "The five tasks of the A3 starter list, i.e. what `run_all.py --limit 0` checks in the submission tree. Not an evaluation set."
 }

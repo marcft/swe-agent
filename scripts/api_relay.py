@@ -33,6 +33,7 @@ import ssl
 import sys
 import time
 import urllib.parse
+import zlib
 import urllib.request
 
 UPSTREAM = urllib.parse.urlsplit(os.environ.get("RELAY_UPSTREAM", "https://api.anthropic.com"))
@@ -47,10 +48,18 @@ _LOCK = threading.Lock()
 class UsageSniffer:
     """Pulls the `model` and `usage` out of a response as it streams past (JSON or SSE)."""
 
-    def __init__(self, sse: bool):
+    def __init__(self, sse: bool, encoding: str = ""):
         self.sse, self.buf, self.usage, self.model = sse, b"", {}, None
+        # the body is relayed as it comes; only this copy is inflated for reading
+        self.inflate = zlib.decompressobj(16 + zlib.MAX_WBITS) if "gzip" in encoding else (
+            zlib.decompressobj() if "deflate" in encoding else None)
 
     def feed(self, chunk: bytes):
+        if self.inflate is not None:
+            try:
+                chunk = self.inflate.decompress(chunk)
+            except zlib.error:
+                return
         self.buf += chunk
         if not self.sse:
             return
@@ -127,6 +136,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else None
         headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
+        if any(k.lower() == "accept-encoding" for k in headers):      # keep to codings the usage log can read
+            headers = {k: ("gzip" if k.lower() == "accept-encoding" else v) for k, v in headers.items()}
         try:
             conn = _connect()
             conn.request(self.command, self.path, body=body, headers=headers)
@@ -135,7 +146,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             _log(f"{self.command} {self.path.split('?')[0]} upstream failed: {type(e).__name__}: {e}")
             self.send_error(502, "upstream unreachable")
             return
-        sniff = UsageSniffer("event-stream" in (resp.getheader("Content-Type") or ""))
+        sniff = UsageSniffer("event-stream" in (resp.getheader("Content-Type") or ""),
+                             (resp.getheader("Content-Encoding") or "").lower())
         try:
             self.send_response(resp.status, resp.reason)
             for k, v in resp.getheaders():
