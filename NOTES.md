@@ -21,6 +21,10 @@ No model call has been made and no task has been run.
 - HTTPS straight from a nested container fails certificate verification (the session proxy
   re-terminates TLS), which is why the relay exists.
 
+**Stand-in models.** Expert = `claude-sonnet-5` (the course's expert prices; one step below
+Sonnet 5.5 on purpose). Standard and starter = `claude-haiku-5-5`, with `claude-haiku-4-5` as
+the pessimistic standard-tier check.
+
 **Not yet verified.**
 
 - `scripts/env.sh` end to end with a real key, and the runner's own egress check against the
@@ -33,7 +37,7 @@ No model call has been made and no task has been run.
 **Known limits of the stand-in setup.**
 
 - Anthropic's OpenAI-compatible endpoint has no prompt caching and ignores `reasoning_effort`
-  and `seed`; forced `tool_choice` and a temperature below 1 return 400 on Sonnet 5.5. The native
+  and `seed`; a temperature below 1 returns 400 on current models, and forced `tool_choice` on Sonnet 5.5 and newer. The native
   `/v1/messages` path has caching and effort control and is reachable through the same relay.
 - The standard-tier stand-in (Haiku 5.5) is probably much stronger than the course's. Haiku 4.5 is
   the weakest Anthropic model still served and is the pessimistic check, at about ten times the
