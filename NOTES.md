@@ -1,0 +1,41 @@
+# Notes
+
+Running state for whoever picks this up next. Newest entries first.
+
+## 2026-11-29: repository prepared, nothing built yet
+
+**State.** Design and brief are written (`docs/DESIGN.md`, `PROMPT.md`). No harness code exists:
+`assignment3/starter_code/src/` still holds the course's untouched starter, which fixes nothing.
+No model call has been made and no task has been run.
+
+**Verified today, in a Claude Code cloud session (4 CPUs, 15 GB RAM, 60 GB free disk).**
+
+- `scripts/bootstrap.sh` fetches both starter archives. Task lists: 5 (A3 starter) and 25 (A4
+  starter), no overlap.
+- `scripts/start_docker.sh` brings the daemon up. Nested containers ran with `--cpus 1
+  --memory 4g --network none`, an `--internal` network could be created, and the task image
+  registry (ghcr.io) answered a manifest request.
+- `scripts/api_relay.py`, bound to the Docker bridge gateway, was reached from a nested
+  container and forwarded to `api.anthropic.com`, which answered 401 for a dummy key. So the
+  path container -> relay -> API works up to authentication.
+- HTTPS straight from a nested container fails certificate verification (the session proxy
+  re-terminates TLS), which is why the relay exists.
+
+**Not yet verified.**
+
+- `scripts/env.sh` end to end with a real key, and the runner's own egress check against the
+  relay (`run_all.py --limit 0`).
+- `prepare_images.sh` on this machine: image sizes and whether 30 task images fit on disk.
+- Whether five 1-CPU sandboxes plus three gradings run acceptably on 4 CPUs. Expect time
+  numbers from this machine to be pessimistic.
+- Everything about the models: tool-call behaviour, speed, rate limits, grading latency.
+
+**Known limits of the stand-in setup.**
+
+- Anthropic's OpenAI-compatible endpoint has no prompt caching and ignores `reasoning_effort`
+  and `seed`; forced `tool_choice` and a temperature below 1 return 400 on Sonnet 5.5. The native
+  `/v1/messages` path has caching and effort control and is reachable through the same relay.
+- The course's real models and API are not available here, so results are indicators, not a rank.
+
+**Next.** The recon phase in `PROMPT.md`: probe the three models and measure grading latency
+and in-sandbox build times, then write `notes/RECON.md` before committing to the design.

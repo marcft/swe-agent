@@ -1,0 +1,25 @@
+# Course-provided code is fetched by scripts/bootstrap.sh, never committed.
+/assignment3/*
+!/assignment3/starter_code/
+/assignment3/starter_code/*
+!/assignment3/starter_code/src/
+/vendor/
+/dev/
+
+# Runner outputs, caches and archives
+/.cache/
+**/run_logs/
+**/madsOpt_logs/
+**/pro_eval/
+**/.tasks/
+**/model_patch_*.diff
+**/run_all_results.md
+*.zip
+*.tar.gz
+__pycache__/
+*.pyc
+
+# Secrets never belong here
+.env
+.env.*
+*.key
