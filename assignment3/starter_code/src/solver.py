@@ -39,10 +39,8 @@ class Attempt:
         self.name, self.tier, self.task, self.sb, self.pack, self.env = name, tier, task, sb, pack, env
         self.max_steps, self.max_secs = max_steps, max_secs
         self.cancel = threading.Event()
-        self.chat = env.llm.chat(tier, prompts.SYSTEM, TOOLS)
+        self.chat = env.llm.chat(tier, prompts.system_prompt(env.cfg), TOOLS)
         self.chat.cancel = self.cancel
-        system = prompts.SYSTEM + (prompts.SUBMIT_EARLY if env.cfg["async_submit"] else "")
-        self.chat.system = system
         self.chat.add_user(prompts.first_message(task, pack["text"], brief))
         self.tools = Toolbox(sb, env.cfg, env.main_root)
         self.steps = 0
@@ -153,8 +151,10 @@ class Attempt:
                 log.tool_result(it, c.name, text, is_err)
                 results.append((c.id, text, is_err))
             if submit is not None:
-                draft = bool(cfg["async_submit"]) and self.on_draft is not None and not self.drafted
-                findings, patch, kept, skipped = gate.check(self.sb, self.task, self.pack["base"], compile=not draft)
+                first = not self.drafted
+                early = first and (cfg["async_submit"] or cfg["submit_early"])     # the grader is the build check
+                draft = first and bool(cfg["async_submit"]) and self.on_draft is not None
+                findings, patch, kept, skipped = gate.check(self.sb, self.task, self.pack["base"], compile=not early)
                 log.event("gate", attempt=self.name, it=it, findings=findings, files=[p for _, p in kept],
                           skipped=[p for p, _ in skipped], patch_bytes=len(patch))
                 refuse = bool(findings) and (not patch or self.gate_refusals < cfg["gate_overrides"])
@@ -173,6 +173,7 @@ class Attempt:
                     log.tool_result(it, "submit", "submitted; grading in the background", False)
                     results.append((submit.id, prompts.DRAFT_SUBMITTED, False))
                 else:
+                    self.drafted = True
                     log.tool_result(it, "submit", f"submitted for grading ({len(patch)} bytes)", False)
                     self.pending = (submit.id, results)
                     self.last_patch = patch

@@ -47,6 +47,7 @@ DEFAULTS = {
     "bash_timeout_s": 120,
     "bash_timeout_max_s": 300,
     "gate_overrides": 2,            # after this many gate refusals a non-empty patch goes through
+    "submit_early": False,          # the first submit skips the local build check and the prompt asks for it early
     "async_submit": False,          # the first submit is graded in the background while the attempt verifies
     "self_audit": False,            # first submit returns the diff for a requirement-by-requirement check
 }

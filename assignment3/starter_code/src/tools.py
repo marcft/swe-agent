@@ -72,6 +72,19 @@ def cap(text: str, limit: int) -> str:
     return f"{text[:head]}\n\n[... {cut} characters of output omitted ...]\n\n{text[-tail:]}"
 
 
+def _line(v):
+    """A line number however the model wrote it: 12, "12", "[10, 40]" (-> list), else None."""
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return int(v)
+    if isinstance(v, list):
+        nums = [int(x) for x in v if isinstance(x, (int, float)) or (isinstance(x, str) and x.strip().lstrip("-").isdigit())]
+        return nums or None
+    nums = [int(x) for x in re.findall(r"-?\d+", str(v))]
+    return None if not nums else nums[0] if len(nums) == 1 else nums
+
+
 class Toolbox:
     """Runs bash / view / edit for one attempt, in that attempt's tree."""
 
@@ -124,11 +137,16 @@ class Toolbox:
 
     def view(self, args: dict):
         path = self._path(args.get("path"))
-        r = self.sb.view(path, args.get("start"), args.get("end"))
+        start, end = _line(args.get("start")), _line(args.get("end"))
+        if isinstance(start, list):                    # a model that sends the range as one list
+            start, end = (start + [None, None])[:2] if len(start) != 1 else (start[0], end)
+        if isinstance(end, list):
+            end = end[-1]
+        r = self.sb.view(path, start, end)
         if r.get("is_dir"):
             return f"{path}/ ({r['total_lines']} entries)\n{r['text']}", False
         head = f"{path} (lines {r['start']}-{r['end']} of {r['total_lines']})"
-        if r["end"] < r["total_lines"] and not args.get("end"):
+        if r["end"] < r["total_lines"] and not end:
             head += " — more below; view a range to continue"
         return cap(f"{head}\n{r['text']}", max(self.cfg["obs_chars"], 20000)), False
 

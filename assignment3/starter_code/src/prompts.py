@@ -17,8 +17,25 @@ How to work
 - Make the smallest set of changes that satisfies every requirement, in the repository's own style. Callers, registrations, defaults and documentation tables that the new behaviour depends on are part of the change.
 - Call several tools in one turn whenever the calls are independent, for example viewing three files or running several searches.
 - The sandbox has one CPU and no network. Builds and tests are slow: run only the package or test file you touched, never a whole suite, and give long commands a timeout. Existing tests of the code you change are a useful check where they exist; update your understanding from them, not the tests themselves.
+"""
+
+# How an attempt ends: verify locally first, or let the hidden tests be the first check.
+VERIFY_FIRST = """
 - Before you submit, make sure what you changed compiles or parses, and re-read the requirements once against your diff (`git diff`).
 - You have a limited number of steps. Do not polish. When every requirement is implemented and the code compiles, call `submit`."""
+
+SUBMIT_FIRST = """
+- When the change is complete, re-read the requirements once against your diff (`git diff`) and call `submit` right away, before any slow build or test run: the hidden tests run on a faster machine than this sandbox and are the quickest check you have. If they fail you are told how many, and you continue from there, then with local builds and tests.
+- You have a limited number of steps. Do not polish."""
+
+SUBMIT_FIRST_ASYNC = """
+- When the change is complete, re-read the requirements once against your diff (`git diff`) and call `submit` right away, before any slow build or test run. Grading takes a minute or two and runs in the background; while it runs, check the change yourself (build what you touched, run the most relevant existing tests). You can submit again.
+- You have a limited number of steps. Do not polish."""
+
+
+def system_prompt(cfg: dict) -> str:
+    return SYSTEM.rstrip("\n") + (SUBMIT_FIRST_ASYNC if cfg["async_submit"] else SUBMIT_FIRST if cfg["submit_early"] else VERIFY_FIRST)
+
 
 
 def first_message(task: dict, pack_text: str, brief: str = "") -> str:
@@ -74,5 +91,3 @@ DRAFT_SUBMITTED = ("Submitted. The hidden tests are running on this version in t
                    "reported to you here. Meanwhile, check your change yourself: build what you touched and run the "
                    "most relevant existing tests. If you find a problem, fix it and call submit again; if everything "
                    "checks out, call submit again to confirm.")
-SUBMIT_EARLY = ("\n- Call `submit` as soon as the change is complete, before any slow build or test run: grading takes "
-                "about a minute and runs in the background while you verify, and you can submit again.")
