@@ -211,3 +211,29 @@ per solved by at least 20% against $0.37 on the heavy batch without losing a sol
 API it never triggers, so native results are unchanged.
 
 Run: `heavy_chat_ladder_v2_45_mask` against `heavy_chat_ladder_v2_45`.
+
+Result. `heavy_chat_ladder_v2_45_mask`: 5/5, $0.363 per solved against $0.368 without it. The
+mechanism triggered and prompts per step fell by about 30%, but in both runs the expert spent up
+to the run's budget stop, so dollars per solved did not move. By the criterion stated above
+(at least 20% lower) this is not a keep.
+
+Decision: reverted whole. What it leaves open is stated in the report: on an API without prompt
+caching one expert intervention costs $0.5-1.0 at course prices, so with a weak cheap tier the
+ladder reaches the budget stop; a 30% trim of old observations is not enough to change that.
+
+## Heavy batch and the full tuning set
+
+The five heavy tasks were run once per configuration at the freeze (native transport):
+
+| Run | Tuning set, 20 tasks: solved | $ / solved | s / solved |
+| --- | --- | --- | --- |
+| Ladder v2, Haiku 5.5 + Sonnet 5 | 20 | 0.0146 | 104.8 |
+| Ladder v2, Haiku 4.5 + Sonnet 5 (two main-batch repetitions) | 20, 20 | 0.0863, 0.0828 | 136.3, 132.2 |
+| Standard alone, Haiku 5.5 | 20 | 0.0041 | 100.5 |
+| Standard alone, Haiku 4.5 | 9 | 0.0234 | 202.5 |
+| Expert alone, Sonnet 5 low effort | 16 | 0.1236 | 120.6 |
+
+Freeze. On the tuning set the ladder meets the target on all three numbers with both pairings
+(21/26 scales to 16.2/20 solves; under $0.15 and under 157 s per solved), and the last round
+brought nothing, so there is no experiment left that could pay toward the target here. Frozen as
+tag `freeze-v2`; the held-out set is run next and nothing in src/ changes after the tag.

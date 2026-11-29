@@ -20,9 +20,6 @@ DEFAULTS = {
     "effort_standard": "medium",    # reasoning effort per tier ("" = do not send the parameter)
     "effort_expert": "low",
     "max_tokens": 16000,
-    "nocache_keep": 4,              # if the API turns out not to cache: tool results kept whole (0 = never shorten)
-    "nocache_chars": 800,           # ... and the size older ones are cut to
-    "nocache_min_prompt": 6000,     # prompts at least this long (tokens) are expected to read from a cache
     "api_timeout_s": 240,
     "api_retries": 6,               # quick tries; after them a retryable failure is retried until the attempt's deadline
     # --- run limits (the leaderboard's; local runs scale them by task count)
