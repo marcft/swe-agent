@@ -16,6 +16,9 @@ fi
 #   expert   $2.00 / $0.10 cached / $10.00   -> Claude Sonnet 5.5 (same prices)
 #   standard $0.08 / $0.004 / $0.28          -> Claude Haiku 5.5  ($0.10 / $0.50)
 #   starter  $0.01 / $0.0005 / $0.04         -> no close match; Haiku 5.5 again
+# The course's standard tier is probably much weaker than Haiku 5.5. For a pessimistic check,
+# run with CS2680_MODEL_STANDARD=claude-haiku-4-5 ($1.00 / $5.00): the weakest Anthropic model
+# still served, at about ten times the real cost. Older Haikus are retired.
 export CS2680_MODEL_EXPERT="${CS2680_MODEL_EXPERT:-claude-sonnet-5-5}"
 export CS2680_MODEL_STANDARD="${CS2680_MODEL_STANDARD:-claude-haiku-5-5}"
 export CS2680_MODEL_STARTER="${CS2680_MODEL_STARTER:-claude-haiku-5-5}"

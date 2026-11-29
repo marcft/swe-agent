@@ -35,6 +35,9 @@ No model call has been made and no task has been run.
 - Anthropic's OpenAI-compatible endpoint has no prompt caching and ignores `reasoning_effort`
   and `seed`; forced `tool_choice` and a temperature below 1 return 400 on Sonnet 5.5. The native
   `/v1/messages` path has caching and effort control and is reachable through the same relay.
+- The standard-tier stand-in (Haiku 5.5) is probably much stronger than the course's. Haiku 4.5 is
+  the weakest Anthropic model still served and is the pessimistic check, at about ten times the
+  real cost. Results should be reported for both.
 - The course's real models and API are not available here, so results are indicators, not a rank.
 
 **Next.** The recon phase in `PROMPT.md`: probe the three models and measure grading latency
