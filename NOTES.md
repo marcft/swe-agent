@@ -44,21 +44,37 @@ relay's usage log, never from what the agent reports.
 - Pushes go to `claude/exciting-hopper-rbop89`, the branch this cloud session is allowed to
   push to, not to `main` as the brief says. Merge it or tell the next session otherwise.
 
-**Baseline findings (tuning_main, 15 tasks, native transport, this 4-CPU machine).**
+**Findings so far (tuning_main, 15 tasks, native transport, this 4-CPU machine).** Details and
+reasoning per round are in `experiments/ROUNDS.md`; numbers in `experiments/results.tsv`.
 
-- Standard model alone (Haiku 5.5, one attempt, one grading): 15/15 solved, $0.0043 and 95 s per
-  solved task at course prices. The stand-in cheap tier is far stronger than the course's is
-  likely to be; decisions must be checked with Haiku 4.5 as the standard tier.
-- Time is build time. Per task the model needs 10-75 s in total; Go builds on the 1-CPU sandbox
-  and the grading (50-250 s under load) take the rest. In the slowest task the edits were
-  finished after 24 s and the next 16 minutes went to cold Go builds that timed out.
+| Run | Cheap tier | Solved | $ / solved | s / solved |
+| --- | --- | --- | --- | --- |
+| standard alone (x2) | Haiku 5.5 | 15, 15 | 0.0043 | 95, 83 |
+| standard alone | Haiku 4.5 | 6 | 0.027 | 202 |
+| expert alone (Sonnet 5, low effort) | - | 11 | 0.145 | 107 |
+| rounds 1-4: four ways to start grading earlier | Haiku 5.5 | 12-15 | ~0.005 | 80-95 |
+| ladder v1 (the starting design as written) | Haiku 4.5 | 8 | 0.146 | 254 |
 
-**Spending plan (real dollars, cap 170).** Measured: one standard-solo pass over 15 tasks with
-Haiku 5.5 costs $0.12. Expected: the same with Haiku 4.5 about $1.5; an expert-solo pass $3-6.
-Plan: baselines (2 standard, 1 pessimistic standard, 1-2 expert) about $12; up to 15 experiment
-rounds on tuning_main at $0.2-3 each, about $25; heavy-batch passes at milestones about $10;
-freeze checks with Haiku 4.5 about $10; held-out final (3 runs, expert-solo baseline, pessimistic
-check) about $15. Total about $75, leaving a wide margin. `experiments/spend.json` is current.
+- The cheap stand-in (Haiku 5.5) solves nearly everything alone and is stronger than the expert
+  stand-in (Sonnet 5 at low effort). The pairing that resembles the course (weak cheap tier,
+  stronger expensive tier) is Haiku 4.5 + Sonnet 5; ladder decisions are made there.
+- Time is build time: the model needs 10-75 s per task, Go builds on one CPU and gradings take
+  the rest, and the host is saturated (5 sandboxes + 3 graders on 4 cores). Four mechanisms that
+  start a grading earlier were tried and reverted: none removed enough work to beat the plain loop.
+- Ladder v1 lost to the expert alone: step caps too tight for a small-step model, the weak
+  model's near-miss diff anchors the expert, timer starts put three agents on one CPU.
+- Setup defect found: the course's pre-warmed Go module image is built with downloads from
+  proxy.golang.org, which fail inside `docker build` here (TLS interception), so the "warm" image
+  of task a4_11 was the pristine one in every run up to ladder v1/v2. `scripts/images.py` now
+  builds it with the session CA bind-mounted; it takes effect at the next image rotation.
+- Git history in images: the three images checked have one ref and no commit outside HEAD's
+  ancestry. The shell tool refuses history commands regardless.
+
+**Spending (real dollars, cap 170).** `python3 scripts/spend.py` writes `experiments/spend.json`.
+A Haiku 5.5 pass over 15 tasks costs about $0.12, a Haiku 4.5 ladder pass about $4-5, an
+expert-alone pass about $2. Plan for what is left: up to 8 more weak-pairing passes ($40), strong
+pairing passes and smoke tests ($3), heavy batch at the freeze ($10), held-out final with both
+pairings and the expert baseline ($20).
 
 **Code map (`assignment3/starter_code/src/`).**
 
@@ -74,9 +90,8 @@ check) about $15. Total about $75, leaving a wide margin. `experiments/spend.jso
 | `prompts.py`, `config.py`, `governor.py` | Prompts, every tunable, cost ledger and limits |
 | `sandbox.py`, `sandbox_server.py` | Sandbox client and server (added `/view`, `/edit`, `/batch`) |
 
-**Next.** Finish baselines (repeat, pessimistic standard, expert-solo), then experiment rounds,
-first hypothesis: grading the first draft in the background while the agent verifies cuts
-seconds per solve by a quarter or more without losing solves (`async_submit`).
+**Next.** Round 6 (ladder v2) on both pairings; apply the fresh-context review's findings; smoke
+test the chat-completions transport; heavy batch and held-out check at the freeze; REPORT.md.
 
 ## 2026-11-29: repository prepared, nothing built yet
 

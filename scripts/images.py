@@ -41,6 +41,27 @@ def wanted(sets):
     return tasks, imgs
 
 
+def prepare_script() -> str:
+    """The course's prepare_images.sh, or (in a session whose egress re-terminates TLS) a copy
+    whose module-cache warm-up build trusts the session CA. The copy differs in two places only:
+    the CA bundle is put into the build context, which the build bind-mounts and never copies
+    into a layer, and SSL_CERT_FILE / GIT_SSL_CAINFO point at it for that one RUN. Without this
+    the warm-up downloads nothing and the "pre-warmed" image is just the pristine one."""
+    ca = "/root/.ccr/ca-bundle.crt"
+    src = os.path.join(DEV, "evaluation_scripts", "prepare_images.sh")
+    if not os.path.exists(ca):
+        return "evaluation_scripts/prepare_images.sh"
+    text = open(src).read()
+    a = 'cp "$V2/$iid/solution/gold_patch.diff" "$b/gold.diff"'
+    b = "export GOFLAGS= GOPROXY=https://proxy.golang.org,direct"
+    assert text.count(a) == 1 and text.count(b) == 1, "prepare_images.sh changed: update scripts/images.py"
+    text = text.replace(a, a + f'\n  cp {ca} "$b/ca.crt"')
+    text = text.replace(b, "export SSL_CERT_FILE=/ctx/ca.crt GIT_SSL_CAINFO=/ctx/ca.crt GOFLAGS= GOPROXY=https://proxy.golang.org,direct")
+    out = os.path.join(DEV, "evaluation_scripts", "prepare_images_session_ca.sh")
+    open(out, "w").write(text)
+    return "evaluation_scripts/prepare_images_session_ca.sh"
+
+
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
     if cmd == "status":
@@ -57,7 +78,7 @@ def main():
     lst = os.path.join(REPO, "dev", "tasks", "_images_wanted.json")
     json.dump(tasks, open(lst, "w"))
     env = dict(os.environ, A3_CACHE=os.environ.get("A3_CACHE", os.path.join(REPO, ".cache", "cs2680_a3")))
-    r = subprocess.run(["bash", "evaluation_scripts/prepare_images.sh", lst], cwd=DEV, env=env)
+    r = subprocess.run(["bash", prepare_script(), lst], cwd=DEV, env=env)
     print(sh("df", "-h", "/").stdout.splitlines()[-1])
     return r.returncode
 
