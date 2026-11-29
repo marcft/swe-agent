@@ -237,3 +237,18 @@ Freeze. On the tuning set the ladder meets the target on all three numbers with 
 (21/26 scales to 16.2/20 solves; under $0.15 and under 157 s per solved), and the last round
 brought nothing, so there is no experiment left that could pay toward the target here. Frozen as
 tag `freeze-v2`; the held-out set is run next and nothing in src/ changes after the tag.
+
+## Pre-freeze review and the freeze
+
+A second fresh-context review (changes since the first) found nothing blocking in the default
+flow and five things worth fixing, all fixed before the tag: parameter negotiation that a
+non-Anthropic API could defeat (HTTP 422, "too large" wording, usage missing from the reply),
+tool text with undecodable bytes, false refusals by the history guard (it refused `.git` used as
+an exclusion, heredoc bodies and quoted patterns that mention git, paths with a component named
+git), and two patch-builder edge cases. The guard now passes 65 ordinary commands and refuses 41
+history commands in the review's own lists.
+
+Frozen as tag `freeze-v2` at commit 7aeae04. The tag exists in the local repository only: the
+session's git proxy accepts pushes to the session branch and nothing else, so the commit hash is
+the reference. `git diff 7aeae04 -- assignment3/starter_code/src` must be empty for every
+held-out run.
