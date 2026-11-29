@@ -64,7 +64,7 @@ Collected by `scripts/sbx.py recon` in a sandbox started exactly as the runner s
 | openlibrary | 40 | 3 | 8 | 13 |
 | qutebrowser | 28 | 9 | 15 | 21 |
 | teleport | 61 | 17 | 51 | 131 |
-| vuls | 69 | 0 | 184 | 686 |
+| vuls | 69 | 0 (an empty patch, answered without a container) | 184 | 686 |
 | webclients | 30 | 54 | 322 | 429 |
 
 Gradings run outside the 1-CPU limit but share this machine's four cores with five sandboxes, so
