@@ -170,3 +170,19 @@ alone on solves (14-15) at under $0.02 per solved, and be no slower, because the
 ends the slow local verification of drafts that already pass.
 
 Runs: `ladder_v2_45_a` (weak pairing), `ladder_v2_55_a` (strong pairing), repeats as needed.
+
+Result. `ladder_v2_45_a` (weak pairing): 15/15 solved, $0.1015 and 129.9 s per solved, 26
+gradings. The standard attempt passed its first grading on 7 tasks; the expert solved the other
+8, three of them on a repair round (two tasks that neither model solves alone were converted by
+the count feedback). `ladder_v2_55_a` (strong pairing, run after the review fixes): 15/15, $0.0185
+and 96.2 s per solved; the expert was needed once.
+
+Decision: keep ladder v2. It beats the expert alone on solves (15 vs 11) and cost ($0.10 vs
+$0.145) on the weak pairing and costs almost nothing extra on the strong one. A repeat on the
+weak pairing with the final code follows (`ladder_v2_45_b`).
+
+Between the two runs a fresh-context review of src/ reported 13 defects; the confirmed ones were
+fixed (see the commit "apply fresh-context review fixes"). One more fix came from the traces of
+`ladder_v2_55_a`: an attempt's time cap was only checked between tool calls, so a build started
+just before the cap overran it by up to 170 s; shell commands are now clamped to the attempt's
+remaining time.

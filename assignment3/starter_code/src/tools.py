@@ -10,6 +10,7 @@ fix must not be read out of them. The shell tool refuses git subcommands that re
 other refs, and any path into .git/.
 """
 import re
+import time
 
 TOOLS = [
     {"name": "bash",
@@ -110,6 +111,7 @@ class Toolbox:
     def __init__(self, sb, cfg: dict, main_root: str):
         self.sb, self.cfg, self.main_root = sb, cfg, main_root.rstrip("/")
         self.edits = 0
+        self.deadline = None              # the attempt's own: no command may outlive it
 
     def _path(self, path: str) -> str:
         path = (path or "").strip()
@@ -149,6 +151,8 @@ class Toolbox:
         except (TypeError, ValueError):
             timeout = self.cfg["bash_timeout_s"]
         timeout = max(5, min(timeout, self.cfg["bash_timeout_max_s"]))
+        if self.deadline is not None:                # a build started just before the cap must not run past it
+            timeout = max(10, min(timeout, int(self.deadline - time.time()) + 10))
         r = self.sb.exec(self._command(command), timeout)
         out = cap(r.get("output", ""), self.cfg["obs_chars"])
         if r.get("timed_out"):

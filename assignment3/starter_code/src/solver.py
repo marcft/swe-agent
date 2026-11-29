@@ -55,7 +55,7 @@ class Attempt:
     # -- public --------------------------------------------------------------
     def run(self) -> Outcome:
         self.started = time.time()
-        self.deadline = min(self.started + self.max_secs, self.env.task_deadline)
+        self.deadline = self.tools.deadline = min(self.started + self.max_secs, self.env.task_deadline)
         return self._guarded()
 
     def resume(self, feedback: str, more_steps: int, more_secs: float) -> Outcome:
@@ -68,7 +68,7 @@ class Attempt:
         else:                                            # the graded patch was taken at a cap, not submitted
             self.chat.add_user(feedback)
         self.max_steps = self.steps + more_steps
-        self.deadline = min(time.time() + more_secs, self.env.task_deadline)
+        self.deadline = self.tools.deadline = min(time.time() + more_secs, self.env.task_deadline)
         self.gate_refusals = 0
         return self._guarded()
 
