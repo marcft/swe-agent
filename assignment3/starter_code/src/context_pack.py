@@ -92,7 +92,7 @@ def build(sb, task: dict) -> dict:
         out = sb.exec(script, 90).get("output", "")
     except Exception as e:
         return {"text": f"(repository facts could not be collected: {e})", "base": "HEAD", "lang": "", "pypath": [],
-                "fingerprint": ""}
+                "fingerprint": "", "warm": ""}
     s = _sections(out)
     base = (s.get("base") or ["HEAD"])[0].strip() or "HEAD"
     exts = [ln.split()[-1] for ln in s.get("ext", []) if ln.split()]
@@ -141,8 +141,29 @@ def build(sb, task: dict) -> dict:
             L.append("  Not found anywhere (new names you must introduce exactly as written): " + ", ".join(absent))
     L.append("Running tests here: " + test_hint(lang, cfgs, pkg))
     text = "\n".join(L)
+    warm = ""
+    if lang == "go":                 # compile what the task most likely touches while the model reads
+        dirs = []
+        for ln in s.get("paths", []):
+            kind, _, p = ln.partition(" ")
+            if kind in ("E", "N") and p.endswith(".go") and "/" in p:
+                dirs.append(p.rsplit("/", 1)[0])
+        freq = {}
+        for i in idents:
+            for h in hits.get(i, []):
+                f = h.split(":", 1)[0]
+                if f.endswith(".go") and "/" in f:
+                    d = f.rsplit("/", 1)[0]
+                    freq[d] = freq.get(d, 0) + 1
+        dirs += sorted(freq, key=lambda d: -freq[d])
+        seen = []
+        for d in dirs:
+            if d not in seen:
+                seen.append(d)
+        if seen:
+            warm = "for d in " + " ".join(shlex.quote("./" + d + "/") for d in seen[:5]) + "; do go vet \"$d\"; done"
     fingerprint = (gomod[0].strip() if gomod else "") or str(pkg.get("name") or "") or " ".join(s.get("pyname", []))[:80]
-    return {"text": text[:9000], "base": base, "lang": lang, "fingerprint": fingerprint,
+    return {"text": text[:9000], "base": base, "lang": lang, "fingerprint": fingerprint, "warm": warm,
             "pypath": [p.strip() for p in s.get("pypath", []) if p.strip()]}
 
 

@@ -40,6 +40,7 @@ DEFAULTS = {
     "expert_followups": 1,          # rung 3: gradings after the expert's first failed one
     "task_soft_s": 540,             # no new rung after this
     "task_hard_s": 900,             # submit the best patch and end the task
+    "warmup": False,                # rung 0 starts a low-priority background build of the likely packages
     # --- loop
     "obs_chars": 6000,              # cap per tool observation (head and tail kept)
     "bash_timeout_s": 120,

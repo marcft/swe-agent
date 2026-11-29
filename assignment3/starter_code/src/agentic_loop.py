@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 
-from . import config, context_pack, prompts
+from . import config, context_pack, prompts, trees
 from .governor import Governor
 from .llm import LLM
 from .sandbox import Sandbox
@@ -194,6 +194,9 @@ class TaskRunner:
         self.env = Env(cfg, self.agent.llm, self.agent.gov, self.log, hard, task["workdir"])
         self.log.event("task_start", workdir=task["workdir"], pack_chars=len(self.pack["text"]), lang=self.pack["lang"],
                        base=self.pack["base"], pack_secs=round(time.time() - self.t0, 1), pack=self.pack["text"])
+        if cfg["warmup"] and self.pack.get("warm"):
+            self.sb.sh("(setsid nohup nice -n 10 sh -c " + shlex.quote(self.pack["warm"]) + " >/dev/null 2>&1 &); true", 15)
+            self.log.event("warmup", command=self.pack["warm"])
         n_std = cfg["standard_candidates"]
         for i in range(n_std):
             tree = self.sb if i == 0 else self._tree(f"s{i}")
@@ -247,34 +250,8 @@ class TaskRunner:
         threading.Thread(target=work, name=f"t{self.k}-{attempt.name}", daemon=True).start()
 
     def _tree(self, name: str, apply_patch: str = ""):
-        """A git worktree of the base commit under /work, with the main checkout's untracked
-        dependency directories linked in. None if it cannot be made."""
-        root, base = self.task["workdir"].rstrip("/"), self.pack["base"]
-        path = f"/work/{name}"
-        script = (f"set -e; rm -rf {path}; git worktree prune; git worktree add --detach {path} {base} >/dev/null 2>&1\n"
-                  f"cd {shlex.quote(root)}\n"
-                  "git ls-files --others --ignored --exclude-standard --directory 2>/dev/null | grep -v -E '(__pycache__|\\.pyc$|\\.a3tmp$)' | head -400 | "
-                  f"while IFS= read -r p; do p=${{p%/}}; [ -e \"{path}/$p\" ] && continue; mkdir -p \"{path}/$(dirname \"$p\")\" && ln -s \"{root}/$p\" \"{path}/$p\"; done\n"
-                  "echo TREE_OK")
-        try:
-            out = self.sb.exec(script, 120).get("output", "")
-        except Exception as e:
-            out = str(e)
-        if "TREE_OK" not in out:
-            self.log.event("tree_failed", name=name, output=out[-500:])
-            return None
-        env = {}
-        mapped = [path + p[len(root):] for p in self.pack.get("pypath", []) if p == root or p.startswith(root + "/")]
-        if mapped:
-            env["PYTHONPATH"] = ":".join(mapped)
-        tree = self.sb.at(path, env)
-        if apply_patch:
-            try:
-                self.sb.write_text(f"/work/{name}.diff", apply_patch)
-                r = tree.exec(f"git apply --whitespace=nowarn /work/{name}.diff 2>&1 | tail -3", 60)
-                self.log.event("tree_patch", name=name, output=r.get("output", "")[-300:])
-            except Exception as e:
-                self.log.event("tree_patch", name=name, output=str(e))
+        tree, note = trees.make(self.sb, self.pack, name, apply_patch)
+        self.log.event("tree", name=name, ok=tree is not None, note=note[-400:])
         return tree
 
     def _start_expert(self):

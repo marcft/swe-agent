@@ -18,8 +18,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEV = os.path.join(REPO, "dev", "starter_code")
 SRC_ROOT = os.path.join(REPO, "assignment3", "starter_code")
 CACHE = os.environ.get("A3_CACHE", os.path.join(REPO, ".cache", "cs2680_a3"))
-sys.path.insert(0, SRC_ROOT)
 sys.path.insert(0, DEV)                                   # the course's dispatcher package (exceptions, TraceLogger)
+sys.path.insert(0, SRC_ROOT)                              # first: `src` must be the tracked harness, not the dev copy
 POOL = json.load(open(os.path.join(REPO, "dev", "tasks", "all.json")))
 
 
