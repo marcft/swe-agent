@@ -12,17 +12,23 @@ settings are available, and forwards /v1/... requests to the real API.
     RELAY_BIND      address to listen on      (default 0.0.0.0)
     RELAY_PORT      port to listen on         (default 8787)
     RELAY_CA        extra CA bundle to trust  (default /root/.ccr/ca-bundle.crt)
+    RELAY_USAGE_LOG JSONL file that gets one record per forwarded request: time, session id,
+                    model, status, seconds and the API's own `usage` object. This is what
+                    scripts/score_run.py prices, so cost never depends on what the agent reports.
 
 It adds no credentials: whatever Authorization / x-api-key header the caller
-sends is passed through unchanged, and nothing is logged except one line per
-request (method, path, status, seconds). Only paths under /v1/ are forwarded.
+sends is passed through unchanged. Prompts, replies and keys are never logged: only one line
+per request (method, path, status, seconds) and the usage record. Only paths under /v1/ are
+forwarded.
 Development tooling only: it is not part of the harness and must stay out of src/.
 Standard library only.
 """
 
 import http.client
 import http.server
+import json
 import os
+import threading
 import ssl
 import sys
 import time
@@ -33,7 +39,53 @@ UPSTREAM = urllib.parse.urlsplit(os.environ.get("RELAY_UPSTREAM", "https://api.a
 BIND = os.environ.get("RELAY_BIND", "0.0.0.0")
 PORT = int(os.environ.get("RELAY_PORT", "8787"))
 CA = os.environ.get("RELAY_CA", "/root/.ccr/ca-bundle.crt")
+USAGE_LOG = os.environ.get("RELAY_USAGE_LOG", "")
 TIMEOUT_S = 900
+_LOCK = threading.Lock()
+
+
+class UsageSniffer:
+    """Pulls the `model` and `usage` out of a response as it streams past (JSON or SSE)."""
+
+    def __init__(self, sse: bool):
+        self.sse, self.buf, self.usage, self.model = sse, b"", {}, None
+
+    def feed(self, chunk: bytes):
+        self.buf += chunk
+        if not self.sse:
+            return
+        *lines, self.buf = self.buf.split(b"\n")
+        for line in lines:
+            if line.startswith(b"data:"):
+                self._event(line[5:].strip())
+
+    def _event(self, payload: bytes):
+        if not payload or payload == b"[DONE]":
+            return
+        try:
+            ev = json.loads(payload)
+        except ValueError:
+            return
+        msg = ev.get("message") if isinstance(ev.get("message"), dict) else ev
+        self.model = msg.get("model") or self.model
+        for u in (msg.get("usage"), ev.get("usage")):
+            if isinstance(u, dict):
+                self.usage.update({k: v for k, v in u.items() if v is not None})
+
+    def finish(self):
+        if not self.sse and self.buf:
+            try:
+                d = json.loads(self.buf)
+                self.model, self.usage = d.get("model"), d.get("usage") or {}
+            except ValueError:
+                pass
+        return self.model, self.usage
+
+
+def _record(rec: dict):
+    if USAGE_LOG:
+        with _LOCK, open(USAGE_LOG, "a") as f:
+            f.write(json.dumps(rec) + "\n")
 HOP = {"connection", "keep-alive", "proxy-connection", "proxy-authorization", "proxy-authenticate",
        "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length", "expect"}
 
@@ -83,6 +135,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             _log(f"{self.command} {self.path.split('?')[0]} upstream failed: {type(e).__name__}: {e}")
             self.send_error(502, "upstream unreachable")
             return
+        sniff = UsageSniffer("event-stream" in (resp.getheader("Content-Type") or ""))
         try:
             self.send_response(resp.status, resp.reason)
             for k, v in resp.getheaders():
@@ -94,12 +147,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 chunk = resp.read1(65536)
                 if not chunk:
                     break
+                sniff.feed(chunk)
                 self.wfile.write(chunk)
                 self.wfile.flush()
         except OSError:
             pass                             # the caller went away mid-response
         finally:
             conn.close()
+        model, usage = sniff.finish()
+        req_model = None
+        try:
+            req_model = json.loads(body or b"{}").get("model")
+        except (ValueError, AttributeError):
+            pass
+        _record({"t": round(t0, 3), "secs": round(time.time() - t0, 3), "path": self.path.split("?")[0],
+                 "session": self.headers.get("X-Session-Id"), "status": resp.status,
+                 "model": model or req_model, "request_model": req_model, "usage": usage})
         _log(f"{self.command} {self.path.split('?')[0]} {resp.status} {time.time() - t0:.1f}s")
 
     do_GET = do_POST = do_DELETE = _forward

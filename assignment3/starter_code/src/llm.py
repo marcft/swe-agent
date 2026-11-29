@@ -1,0 +1,260 @@
+"""Model client: one interface, two transports.
+
+    llm = LLM(cfg, governor)                 # reads CS2680_BASE_URL / CS2680_API_KEY / model ids
+    chat = llm.chat("standard", system, tools)
+    chat.add_user(text)
+    reply = chat.call(task, logger, iteration)      # Reply(text, calls, usage, stop)
+    chat.add_results([(call.id, "output", False)])
+
+Transports
+  chat      POST {base}/chat/completions through the openai package. This is the interface the
+            course API documents, and the default whenever the native path is not there.
+  messages  POST {base}/messages (the native Messages API of the stand-in provider) with the
+            standard library. It reports cached input tokens and honours reasoning effort, which
+            the provider's chat-completions shim does not, so it is used when it is reachable.
+"auto" probes the native path once, before the run clock starts, and falls back to chat.
+
+A Chat owns its history in the transport's wire format. History is append-only: nothing already
+sent is rewritten, so a provider-side prefix cache keeps hitting.
+Every call is priced through the governor and written to the course trace (dispatcher.logger).
+"""
+import json
+import os
+import random
+import threading
+import time
+import urllib.error
+import urllib.request
+
+from .config import model_id
+
+RETRY_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 529}
+
+
+class LLMError(Exception):
+    """A model call failed for good (after retries, or a request the API refuses)."""
+
+
+class Cancelled(Exception):
+    """The attempt this call belonged to was cancelled."""
+
+
+class ToolCall:
+    def __init__(self, id, name, args, error=""):
+        self.id, self.name, self.args, self.error = id, name, args, error
+
+
+class Reply:
+    def __init__(self, text, calls, usage, stop, secs):
+        self.text, self.calls, self.usage, self.stop, self.secs = text, calls, usage, stop, secs
+
+
+def _parse_args(raw):
+    if isinstance(raw, dict):
+        return raw, ""
+    try:
+        v = json.loads(raw or "{}")
+        if not isinstance(v, dict):
+            return {}, "tool arguments must be a JSON object"
+        return v, ""
+    except ValueError as e:
+        return {}, f"tool arguments were not valid JSON ({e}); send the call again"
+
+
+class LLM:
+    def __init__(self, cfg: dict, governor):
+        self.cfg, self.gov = cfg, governor
+        self.base = os.environ["CS2680_BASE_URL"].rstrip("/")
+        self.key = os.environ["CS2680_API_KEY"]
+        self.transport = cfg["transport"]
+        self.dropped = {}                 # model id -> request parameters the API refused
+        self._lock = threading.Lock()
+        self._openai = None
+
+    # -- setup ---------------------------------------------------------------
+    def openai(self):
+        with self._lock:
+            if self._openai is None:
+                from openai import OpenAI
+                self._openai = OpenAI(base_url=self.base, api_key=self.key, max_retries=0,
+                                      timeout=self.cfg["api_timeout_s"])
+            return self._openai
+
+    def detect(self) -> str:
+        """Resolve "auto": native Messages if the endpoint answers, else chat completions."""
+        if self.transport != "auto":
+            return self.transport
+        body = {"model": model_id("standard"), "max_tokens": 1, "messages": [{"role": "user", "content": "ping"}]}
+        try:
+            status, data = self._post_native(body, timeout=20)
+            ok = status == 200 and isinstance(data, dict) and data.get("type") == "message"
+        except Exception:
+            ok = False
+        self.transport = "messages" if ok else "chat"
+        return self.transport
+
+    def chat(self, tier: str, system: str, tools: list) -> "Chat":
+        cls = MessagesChat if self.detect() == "messages" else CompletionsChat
+        return cls(self, tier, system, tools)
+
+    # -- raw native request --------------------------------------------------
+    def _post_native(self, body: dict, timeout: float):
+        req = urllib.request.Request(self.base + "/messages", data=json.dumps(body).encode(), method="POST",
+                                     headers={"content-type": "application/json", "x-api-key": self.key,
+                                              "anthropic-version": "2023-06-01"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.status, json.load(resp)
+        except urllib.error.HTTPError as e:
+            raw = e.read().decode(errors="replace")
+            try:
+                return e.code, json.loads(raw)
+            except ValueError:
+                return e.code, {"error": {"message": raw[:300]}}
+
+
+class Chat:
+    """Shared retry, pricing and trace logic; subclasses speak one wire format."""
+
+    def __init__(self, llm: LLM, tier: str, system: str, tools: list):
+        self.llm, self.tier, self.system, self.tools = llm, tier, system, tools
+        self.model = model_id(tier)
+        self.effort = llm.cfg.get(f"effort_{tier}", "")
+        self.messages = []
+        self.cancel = None                # threading.Event set by the owner to stop this chat
+        self.n_calls = 0
+        self.tokens = {"input": 0, "cached": 0, "output": 0}
+        self.last_input = 0               # prompt size of the latest call (context length)
+
+    def _dropped(self):
+        return self.llm.dropped.setdefault(self.model, set())
+
+    def call(self, task, logger, iteration: int) -> Reply:
+        cfg = self.llm.cfg
+        last = ""
+        for attempt in range(cfg["api_retries"]):
+            if self.cancel is not None and self.cancel.is_set():
+                raise Cancelled()
+            t0 = time.time()
+            try:
+                status, err, reply = self._once()
+            except Cancelled:
+                raise
+            except Exception as e:                       # connection reset, timeout, bad JSON
+                status, err, reply = 0, f"{type(e).__name__}: {e}", None
+            if reply is not None:
+                reply.secs = time.time() - t0
+                u = reply.usage
+                self.n_calls += 1
+                for k in self.tokens:
+                    self.tokens[k] += u.get(k, 0)
+                self.last_input = u.get("input", 0) + u.get("cached", 0)
+                u["cost"] = self.llm.gov.charge(self.tier, task, u)
+                if logger is not None:
+                    logger.api_request(iteration, self.last_input, u.get("output", 0),
+                                       self.last_input + u.get("output", 0), self.model)
+                return reply
+            last = f"HTTP {status}: {err}"[:300]
+            if status == 400 and self._negotiate(err):
+                continue                                 # same request minus a parameter the API refuses
+            if status not in RETRY_STATUS and status != 0:
+                raise LLMError(last)
+            backoff = min(2 ** attempt, 20) + random.random()
+            if logger is not None:
+                logger.api_retry(iteration, last, round(backoff, 1))
+            time.sleep(backoff)
+        raise LLMError(f"gave up after {cfg['api_retries']} tries: {last}")
+
+    def _negotiate(self, err: str) -> bool:
+        """A 400 that names an optional parameter: stop sending it to this model, try again."""
+        text = (err or "").lower()
+        for name, needles in (("effort", ("effort",)), ("thinking", ("thinking",)),
+                              ("auto_cache", ("cache_control",)), ("max_tokens", ("max_completion_tokens",))):
+            if name not in self._dropped() and any(n in text for n in needles):
+                self._dropped().add(name)
+                return True
+        return False
+
+
+class MessagesChat(Chat):
+    def add_user(self, text: str):
+        self.messages.append({"role": "user", "content": [{"type": "text", "text": text}]})
+
+    def add_results(self, results: list, note: str = ""):
+        content = [{"type": "tool_result", "tool_use_id": i, "content": t or "(no output)",
+                    **({"is_error": True} if e else {})} for i, t, e in results]
+        if note:
+            content.append({"type": "text", "text": note})
+        self.messages.append({"role": "user", "content": content})
+
+    def _once(self):
+        cfg, dropped = self.llm.cfg, self._dropped()
+        body = {"model": self.model, "max_tokens": cfg["max_tokens"], "messages": self.messages,
+                "system": [{"type": "text", "text": self.system, "cache_control": {"type": "ephemeral"}}],
+                "tools": [{"name": t["name"], "description": t["description"], "input_schema": t["parameters"]}
+                          for t in self.tools]}
+        if "auto_cache" not in dropped:
+            body["cache_control"] = {"type": "ephemeral"}
+        if self.effort and "effort" not in dropped:
+            body["output_config"] = {"effort": self.effort}
+        status, data = self.llm._post_native(body, cfg["api_timeout_s"])
+        if status != 200:
+            return status, json.dumps(data.get("error", data))[:400], None
+        content = data.get("content") or []
+        self.messages.append({"role": "assistant", "content": content})     # verbatim, thinking blocks included
+        text = "".join(b.get("text", "") for b in content if b.get("type") == "text")
+        calls = []
+        for b in content:
+            if b.get("type") == "tool_use":
+                args, err = _parse_args(b.get("input"))
+                calls.append(ToolCall(b["id"], b.get("name", ""), args, err))
+        u = data.get("usage") or {}
+        usage = {"input": (u.get("input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0),
+                 "cached": u.get("cache_read_input_tokens") or 0, "output": u.get("output_tokens") or 0}
+        return 200, "", Reply(text, calls, usage, data.get("stop_reason") or "", 0.0)
+
+
+class CompletionsChat(Chat):
+    def add_user(self, text: str):
+        self.messages.append({"role": "user", "content": text})
+
+    def add_results(self, results: list, note: str = ""):
+        for i, t, _e in results:
+            self.messages.append({"role": "tool", "tool_call_id": i, "content": t or "(no output)"})
+        if note:
+            self.messages.append({"role": "user", "content": note})
+
+    def _once(self):
+        import openai
+        cfg, dropped = self.llm.cfg, self._dropped()
+        kw = {"model": self.model, "messages": [{"role": "system", "content": self.system}] + self.messages,
+              "tools": [{"type": "function", "function": t} for t in self.tools]}
+        kw["max_completion_tokens" if "max_tokens" in dropped else "max_tokens"] = cfg["max_tokens"]
+        if self.effort and "effort" not in dropped:
+            kw["reasoning_effort"] = self.effort
+        try:
+            resp = self.llm.openai().chat.completions.create(**kw)
+        except openai.APIStatusError as e:
+            return e.status_code, str(e)[:400], None
+        except openai.APIConnectionError as e:
+            return 0, f"connection: {e}", None
+        choice = resp.choices[0]
+        msg = choice.message
+        raw_calls = msg.tool_calls or []
+        entry = {"role": "assistant", "content": msg.content or (None if raw_calls else "")}
+        if raw_calls:
+            entry["tool_calls"] = [{"id": c.id, "type": "function",
+                                    "function": {"name": c.function.name, "arguments": c.function.arguments or "{}"}}
+                                   for c in raw_calls]
+        self.messages.append(entry)
+        calls = []
+        for c in raw_calls:
+            args, err = _parse_args(c.function.arguments)
+            calls.append(ToolCall(c.id, c.function.name, args, err))
+        u = resp.usage
+        prompt = getattr(u, "prompt_tokens", 0) or 0
+        details = getattr(u, "prompt_tokens_details", None)
+        cached = (getattr(details, "cached_tokens", 0) or 0) if details is not None else 0
+        usage = {"input": prompt - cached, "cached": cached, "output": getattr(u, "completion_tokens", 0) or 0}
+        stop = {"tool_calls": "tool_use", "length": "max_tokens", "stop": "end_turn"}.get(choice.finish_reason, choice.finish_reason or "")
+        return 200, "", Reply(msg.content or "", calls, usage, stop, 0.0)

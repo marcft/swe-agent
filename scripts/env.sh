@@ -24,6 +24,10 @@ export CS2680_MODEL_EXPERT="${CS2680_MODEL_EXPERT:-claude-sonnet-5}"
 export CS2680_MODEL_STANDARD="${CS2680_MODEL_STANDARD:-claude-haiku-5-5}"
 export CS2680_MODEL_STARTER="${CS2680_MODEL_STARTER:-claude-haiku-5-5}"
 
+# One host-only cache (task data, portable pythons, wheels) shared by the submission tree and the
+# dev tree, outside both, so images and assets are prepared once.
+export A3_CACHE="${A3_CACHE:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/.cache/cs2680_a3}"
+
 # The relay listens on the Docker bridge gateway so nested containers can reach it.
 _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _gw="$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}' 2>/dev/null || true)"
@@ -32,10 +36,12 @@ if [[ -z "$_gw" ]]; then
   return 1 2>/dev/null || exit 1
 fi
 export RELAY_BIND="$_gw" RELAY_PORT="${RELAY_PORT:-8787}"
+export RELAY_USAGE_LOG="${RELAY_USAGE_LOG:-$_here/../.cache/usage/relay_usage.jsonl}"
+mkdir -p "$(dirname "$RELAY_USAGE_LOG")"
 export A3_API_UPSTREAM="http://$_gw:$RELAY_PORT"
 
 if ! curl -s -o /dev/null -m 3 "http://$_gw:$RELAY_PORT/" 2>/dev/null; then
-  nohup python3 "$_here/api_relay.py" >"${RELAY_LOG:-/tmp/api_relay.log}" 2>&1 &
+  nohup python3 "$_here/api_relay.py" >"${RELAY_LOG:-$_here/../.cache/usage/api_relay.log}" 2>&1 &
   sleep 1
 fi
 echo "env.sh: upstream $A3_API_UPSTREAM -> ${RELAY_UPSTREAM:-https://api.anthropic.com}; expert=$CS2680_MODEL_EXPERT standard=$CS2680_MODEL_STANDARD starter=$CS2680_MODEL_STARTER"
