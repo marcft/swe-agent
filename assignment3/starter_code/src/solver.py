@@ -50,9 +50,11 @@ class Attempt:
         self.started = None
         self.deadline = None
         self.last_patch = ""
-        self.inbox = queue.Queue()        # feedback from the ladder while this attempt is running
-        self.on_draft = None              # set by the ladder: called with (patch, kept) on the first submit
-        self.drafted = False
+        self.inbox = queue.Queue()        # (patch, reading) of snapshots graded while this attempt works
+        self.known_failed = {}            # patch text -> reading, for versions already graded
+        self.tool_started = None          # when the tool call now running began (None between calls)
+        self.snap_checked = None          # the tool call a snapshot was last considered for
+        self.snapshots = 0
         self.last_status = ""
 
     # -- public --------------------------------------------------------------
@@ -118,8 +120,9 @@ class Attempt:
                       calls=[{"name": c.name, "args": _clip(c.args)} for c in reply.calls])
             if not reply.calls:
                 idle += 1
-                if not self.inbox.empty():
-                    self.chat.add_user(self.inbox.get())
+                news = self._drain_inbox()
+                if news:
+                    self.chat.add_user(news)
                     continue
                 if idle > 2:
                     return Outcome("stalled")
@@ -138,8 +141,11 @@ class Attempt:
                         continue
                     text, is_err = "duplicate submit call ignored", True
                 else:
-                    t0 = time.time()
-                    text, is_err = self.tools.run(c.name, c.args)
+                    t0 = self.tool_started = time.time()
+                    try:
+                        text, is_err = self.tools.run(c.name, c.args)
+                    finally:
+                        self.tool_started = None
                     self._remember(c, is_err)
                     log.event("tool", attempt=self.name, it=it, name=c.name, secs=round(time.time() - t0, 2),
                               error=is_err, result=text[:4000])
@@ -151,33 +157,29 @@ class Attempt:
                 log.tool_result(it, c.name, text, is_err)
                 results.append((c.id, text, is_err))
             if submit is not None:
-                first = not self.drafted
-                early = first and (cfg["async_submit"] or cfg["submit_early"])     # the grader is the build check
-                draft = first and bool(cfg["async_submit"]) and self.on_draft is not None
-                findings, patch, kept, skipped = gate.check(self.sb, self.task, self.pack["base"], compile=not early)
-                log.event("gate", attempt=self.name, it=it, findings=findings, files=[p for _, p in kept],
-                          skipped=[p for p, _ in skipped], patch_bytes=len(patch))
-                refuse = bool(findings) and (not patch or self.gate_refusals < cfg["gate_overrides"])
-                if refuse:
-                    self.gate_refusals += 1
-                    text = prompts.gate_refusal(findings, skipped)
+                patch, kept, skipped = gate.build_patch(self.sb, self.pack["base"])
+                if patch and patch in self.known_failed:   # a snapshot of this very tree was already graded
+                    text = "This exact version has already been graded. " + self.known_failed[patch]
                     log.tool_result(it, "submit", text, True)
                     results.append((submit.id, text, True))
-                    if not patch and self.gate_refusals > 3:
-                        self.chat.add_results(results)
-                        return Outcome("stalled", detail="empty patch")
-                elif draft:                              # graded in the background; this attempt keeps verifying
-                    self.drafted = True
-                    self.last_patch = patch
-                    self.on_draft(patch, kept)
-                    log.tool_result(it, "submit", "submitted; grading in the background", False)
-                    results.append((submit.id, prompts.DRAFT_SUBMITTED, False))
                 else:
-                    self.drafted = True
-                    log.tool_result(it, "submit", f"submitted for grading ({len(patch)} bytes)", False)
-                    self.pending = (submit.id, results)
-                    self.last_patch = patch
-                    return Outcome("submitted", patch, kept)
+                    findings, patch, kept, skipped = gate.check(self.sb, self.task, self.pack["base"])
+                    log.event("gate", attempt=self.name, it=it, findings=findings, files=[p for _, p in kept],
+                              skipped=[p for p, _ in skipped], patch_bytes=len(patch))
+                    refuse = bool(findings) and (not patch or self.gate_refusals < cfg["gate_overrides"])
+                    if refuse:
+                        self.gate_refusals += 1
+                        text = prompts.gate_refusal(findings, skipped)
+                        log.tool_result(it, "submit", text, True)
+                        results.append((submit.id, text, True))
+                        if not patch and self.gate_refusals > 3:
+                            self.chat.add_results(results)
+                            return Outcome("stalled", detail="empty patch")
+                    else:
+                        log.tool_result(it, "submit", f"submitted for grading ({len(patch)} bytes)", False)
+                        self.pending = (submit.id, results)
+                        self.last_patch = patch
+                        return Outcome("submitted", patch, kept)
             left = self.max_steps - self.steps
             secs_left = self.deadline - time.time()
             note = ""
@@ -186,9 +188,17 @@ class Attempt:
             elif secs_left < 45 and not getattr(self, "_time_warned", False):
                 self._time_warned = True
                 note = "Time is almost up. Call submit now with what you have."
-            while not self.inbox.empty():
-                note = (self.inbox.get() + "\n" + note).strip()
+            note = (self._drain_inbox() + "\n" + note).strip()
             self.chat.add_results(results, note)
+
+    def _drain_inbox(self) -> str:
+        """News from the ladder: results of snapshots of this tree that were graded early."""
+        texts = []
+        while not self.inbox.empty():
+            patch, text = self.inbox.get()
+            self.known_failed[patch] = text
+            texts.append(prompts.SNAPSHOT_NEWS + text)
+        return "\n".join(texts)
 
     def _remember(self, call, is_err):
         if call.name in ("view", "edit"):

@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 
-from . import config, context_pack, prompts, trees
+from . import config, context_pack, gate, prompts, trees
 from .governor import Governor
 from .llm import LLM
 from .sandbox import Sandbox
@@ -89,13 +89,32 @@ class TaskLog:
                 self._fh = None
 
 
+class Slots:
+    """The grading slots, counted on our side so that nothing queues inside the dispatcher."""
+
+    def __init__(self, n: int):
+        self.free = n
+        self._cv = threading.Condition()
+
+    def __enter__(self):
+        with self._cv:
+            while self.free <= 0:
+                self._cv.wait()
+            self.free -= 1
+
+    def __exit__(self, *exc):
+        with self._cv:
+            self.free += 1
+            self._cv.notify()
+
+
 class Agent:
     def __init__(self, dispatcher):
         self.dispatcher = dispatcher
         self.cfg = config.load()
         self.gov = Governor(self.cfg)
         self.llm = LLM(self.cfg, self.gov)
-        self.grading = threading.Semaphore(self.cfg["grading_slots"])
+        self.grading = Slots(self.cfg["grading_slots"])
         self.shutdown = threading.Event()
         self._open_lock = threading.Lock()
         self.no_more = False
@@ -210,6 +229,8 @@ class TaskRunner:
                 break
             if expert_at is not None and not self.expert_started and now >= expert_at:
                 self._start_expert()
+            if not self.grading_now and not self.ready:
+                self._speculate()
             if not self.grading_now and self.ready:
                 self._grade_next()
             if not self.running and not self.grading_now and not self.ready:
@@ -239,7 +260,6 @@ class TaskRunner:
     def _launch(self, attempt: Attempt, resume=None):
         self.attempts[attempt.name] = attempt
         self.running.add(attempt.name)
-        attempt.on_draft = lambda patch, kept, n=attempt.name: self.events.put(("draft", n, Outcome("draft", patch, kept)))
 
         def work():
             try:
@@ -322,10 +342,6 @@ class TaskRunner:
             if out.patch and out.patch not in self.graded_patches and out.status != "cancelled":
                 self.ready.append((name, out))
             self.log.event("outcome", attempt=name, status=out.status, patch_bytes=len(out.patch), detail=out.detail)
-        elif kind == "draft":
-            _, name, out = ev
-            if out.patch not in self.graded_patches:
-                self.ready.append((name, out))
         elif kind == "graded":
             _, name, failed, total, patch, out = ev
             self.grading_now = False
@@ -334,10 +350,8 @@ class TaskRunner:
                 self.passed = True
                 return
             a = self.attempts[name]
-            if name in self.running:                    # a draft failed while its author is still at work
-                prev = [f for n, f, t, _ in self.graded[:-1] if n == name]
-                a.inbox.put("Result of the version you submitted earlier. "
-                            + prompts.oracle_reading(failed, total, prev[-1] if prev else None, out.kept))
+            if name in self.running:                    # a snapshot failed while its author is still at work
+                a.inbox.put((patch, prompts.oracle_reading(failed, total, None, out.kept)))
                 return
             soft_over = time.time() - self.t0 > self.cfg["task_soft_s"]
             prev = [f for n, f, t, _ in self.graded[:-1] if n == name]
@@ -351,6 +365,32 @@ class TaskRunner:
                 self._launch(a, resume=(reading, max(8, steps // 2), secs / 2))
             elif a.tier == "standard" and self.cfg["expert"] and not self.expert_started and not soft_over:
                 self._start_expert()
+
+    def _speculate(self):
+        """Grade a snapshot of an attempt's tree while it sits in a long tool call (a build, a test
+        run). The tree does not change during such a call, so the snapshot is the agent's current
+        draft: if it passes, the task ends minutes earlier; if it fails, the agent is told."""
+        after = self.cfg["speculate_after_s"]
+        if after <= 0 or self.agent.grading.free <= 0:
+            return
+        now = time.time()
+        for name in list(self.running):
+            a = self.attempts[name]
+            started = a.tool_started
+            if started is None or now - started < after or a.snap_checked == started or a.snapshots >= self.cfg["speculate_max"]:
+                continue
+            a.snap_checked = started
+            try:
+                patch, kept, _ = gate.build_patch(a.sb, self.pack["base"])
+            except Exception:
+                continue
+            if not patch.strip() or patch in self.graded_patches or not gate.parses(a.sb, kept):
+                continue
+            a.snapshots += 1
+            self.log.event("snapshot", attempt=name, patch_bytes=len(patch), files=[p for _, p in kept],
+                           after=round(now - self.t0, 1), tool_running_s=round(now - started, 1))
+            self.ready.append((name, Outcome("snapshot", patch, kept)))
+            return
 
     def _grade_next(self):
         name, out = self.ready.pop(0)

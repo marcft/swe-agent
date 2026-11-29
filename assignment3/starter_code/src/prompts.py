@@ -19,23 +19,13 @@ How to work
 - The sandbox has one CPU and no network. Builds and tests are slow: run only the package or test file you touched, never a whole suite, and give long commands a timeout. Existing tests of the code you change are a useful check where they exist; update your understanding from them, not the tests themselves.
 """
 
-# How an attempt ends: verify locally first, or let the hidden tests be the first check.
 VERIFY_FIRST = """
 - Before you submit, make sure what you changed compiles or parses, and re-read the requirements once against your diff (`git diff`).
 - You have a limited number of steps. Do not polish. When every requirement is implemented and the code compiles, call `submit`."""
 
-SUBMIT_FIRST = """
-- When the change is complete, re-read the requirements once against your diff (`git diff`) and call `submit` right away, before any slow build or test run: the hidden tests run on a faster machine than this sandbox and are the quickest check you have. If they fail you are told how many, and you continue from there, then with local builds and tests.
-- You have a limited number of steps. Do not polish."""
-
-SUBMIT_FIRST_ASYNC = """
-- When the change is complete, re-read the requirements once against your diff (`git diff`) and call `submit` right away, before any slow build or test run. Grading takes a minute or two and runs in the background; while it runs, check the change yourself (build what you touched, run the most relevant existing tests). You can submit again.
-- You have a limited number of steps. Do not polish."""
-
 
 def system_prompt(cfg: dict) -> str:
-    return SYSTEM.rstrip("\n") + (SUBMIT_FIRST_ASYNC if cfg["async_submit"] else SUBMIT_FIRST if cfg["submit_early"] else VERIFY_FIRST)
-
+    return SYSTEM.rstrip("\n") + VERIFY_FIRST
 
 
 def first_message(task: dict, pack_text: str, brief: str = "") -> str:
@@ -67,15 +57,16 @@ def oracle_reading(failed: int, total: int, previous=None, kept=None) -> str:
     else:
         body = (f"{total - failed} pass, so the structure is right. The failing tests most likely cover a requirement "
                 "that is missing or implemented differently from its wording, or existing behaviour your change "
-                "altered. Go through the requirements one by one against `git diff`, fix the gaps, and leave what "
-                "works alone.")
+                "altered. The existing tests are part of what is graded: run the ones that cover the code you "
+                "changed and see whether any now fails. Then go through the requirements one by one against "
+                "`git diff`, fix the gaps, and leave what works alone.")
     if previous is not None and failed > previous:
         body += (f" This is worse than the previous grading ({previous} failing): undo the last round of changes "
                  "before trying another direction.")
     files = ""
     if kept:
         files = "\nFiles in the graded patch: " + ", ".join(p for _, p in kept[:25])
-    return f"{head} {body}{files}\nFix it and call submit again."
+    return f"{head} {body}{files}\nFix it, then call submit again."
 
 
 def steps_note(left: int) -> str:
@@ -86,8 +77,5 @@ def steps_note(left: int) -> str:
 
 NUDGE = "Continue with the tools. When the change is complete, call submit."
 REPEAT = "You have run this same command several times with the same result. Change approach."
-
-DRAFT_SUBMITTED = ("Submitted. The hidden tests are running on this version in the background and the result will be "
-                   "reported to you here. Meanwhile, check your change yourself: build what you touched and run the "
-                   "most relevant existing tests. If you find a problem, fix it and call submit again; if everything "
-                   "checks out, call submit again to confirm.")
+SNAPSHOT_NEWS = ("For your information: while your last command was running, the current state of your change was "
+                 "graded early. ")

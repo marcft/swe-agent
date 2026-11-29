@@ -121,9 +121,27 @@ def compile_findings(sb, kept):
     return findings
 
 
+def parses(sb, kept) -> bool:
+    """Cheap screen before a snapshot is graded: the touched Go and Python files parse."""
+    live = [p for st, p in kept if st != "D"]
+    go = " ".join(shlex.quote(p) for p in live if p.endswith(".go"))
+    py = " ".join(shlex.quote(p) for p in live if p.endswith(".py"))
+    cmds = []
+    if go:
+        cmds.append(f"gofmt -e -l {go} >/dev/null 2>&1 || echo BAD")
+    if py:
+        cmds.append(f"P=python3; command -v python >/dev/null 2>&1 && P=python; $P - {py} <<'A3EOF' || echo BAD\n"
+                    "import ast, sys\nfor f in sys.argv[1:]:\n    ast.parse(open(f, errors='replace').read())\nA3EOF")
+    if not cmds:
+        return True
+    try:
+        return "BAD" not in sb.exec("\n".join(cmds), 30).get("output", "")
+    except Exception:
+        return False
+
+
 def check(sb, task: dict, base: str, compile: bool = True):
-    """-> (findings, patch, kept, skipped). Empty findings = the patch may be graded.
-    compile=False skips the build check (a draft that the grader will compile anyway)."""
+    """-> (findings, patch, kept, skipped). Empty findings = the patch may be graded."""
     patch, kept, skipped = build_patch(sb, base)
     if not patch.strip():
         why = "The patch is empty: no source file is changed."

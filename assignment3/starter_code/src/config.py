@@ -35,7 +35,7 @@ DEFAULTS = {
     "standard_secs": 240,
     "standard_followups": 0,        # repair rounds a standard attempt gets after a failed grading
     "expert": True,                 # rung 2 exists
-    "expert_timer_s": 240,          # start the expert if nothing was submitted by then
+    "expert_timer_s": 240,          # start the expert if nothing has passed by then
     "expert_steps": 20,
     "expert_secs": 420,
     "expert_followups": 1,          # rung 3: gradings after the expert's first failed one
@@ -47,8 +47,8 @@ DEFAULTS = {
     "bash_timeout_s": 120,
     "bash_timeout_max_s": 300,
     "gate_overrides": 2,            # after this many gate refusals a non-empty patch goes through
-    "submit_early": False,          # the first submit skips the local build check and the prompt asks for it early
-    "async_submit": False,          # the first submit is graded in the background while the attempt verifies
+    "speculate_after_s": 0,         # grade a snapshot of the tree once a tool call has run this long (0 = off)
+    "speculate_max": 2,             # snapshots per attempt
     "self_audit": False,            # first submit returns the diff for a requirement-by-requirement check
 }
 
