@@ -74,7 +74,7 @@ class Attempt:
 
     def current_patch(self):
         try:
-            patch, kept, _ = gate.build_patch(self.sb, self.pack["base"])
+            patch, kept, _ = gate.build_patch(self.sb, self.pack["base"], gate._task_text(self.task))
             return patch, kept
         except Exception:
             return "", []
@@ -110,7 +110,7 @@ class Attempt:
             if not env.gov.may_spend():
                 return Outcome("budget")
             it = log.next_iteration()
-            reply = self.chat.call(self.task["task"], log, it)
+            reply = self.chat.call(self.task["task"], log, it, self.deadline)
             self.steps += 1
             log.event("model", attempt=self.name, tier=self.tier, it=it, step=self.steps, secs=round(reply.secs, 2),
                       usage=reply.usage, stop=reply.stop, text=reply.text[:3000],
@@ -124,6 +124,9 @@ class Attempt:
                 continue
             idle = 0
             results, submit = [], None
+            if reply.stop == "max_tokens":               # the last call may be incomplete: run none of them
+                for c in reply.calls:
+                    c.error = c.error or prompts.CUT_OFF
             for c in reply.calls:
                 log.tool_call(it, c.name, c.args)
                 if c.error:
@@ -147,7 +150,9 @@ class Attempt:
                 log.tool_result(it, c.name, text, is_err)
                 results.append((c.id, text, is_err))
             if submit is not None:
-                patch, kept, skipped = gate.build_patch(self.sb, self.pack["base"])
+                patch = ""
+                if self.known_failed:
+                    patch, _, _ = gate.build_patch(self.sb, self.pack["base"], gate._task_text(self.task))
                 if patch and patch in self.known_failed:   # unchanged since a grading that failed
                     text = "This exact version has already been graded. " + self.known_failed[patch]
                     log.tool_result(it, "submit", text, True)

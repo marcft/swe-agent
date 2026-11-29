@@ -38,28 +38,47 @@ TOOLS = [
 ]
 
 GIT_ALLOWED = {"status", "diff", "add", "apply", "stash", "checkout", "restore", "grep", "ls-files", "mv", "rm",
-               "rev-parse", "reset", "clean", "init", "config", "check-ignore", "ls-tree", "worktree"}
-_GIT = re.compile(r"(?<![\w./-])git((?:\s+(?:-[cC]\s+\S+|--?[\w-]+(?:=\S+)?))*)\s+([a-z][\w-]*)([^;&|\n]*)")
-_REV = re.compile(r"(^|\s)(--all|--reflog|-g|--walk-reflogs|--source\S*|-s\s|[0-9a-f]{7,40}(\s|$|[:^~.])|"
-                  r"HEAD[~^@]|\S*@\{|ORIG_HEAD|FETCH_HEAD|MERGE_HEAD|origin/|refs/|stash@)")
+               "rev-parse", "reset", "clean", "init", "config", "check-ignore"}
+GIT_REV_ARGS = {"diff", "checkout", "restore", "reset", "rev-parse", "stash"}      # subcommands that accept a revision
+# `git`, also as /usr/bin/git, followed by its global options, then the subcommand and its arguments
+_GIT = re.compile(r"(?:^|[\s;&|(`'\"])(?:[\w./-]*/)?git((?:\s+(?:-[cC]\s+\S+|--?[\w-]+(?:[=\s]\S+)?))*?)\s+([a-z][\w-]*)([^;&|\n]*)")
+_GIT_GLOBAL_BAD = re.compile(r"(^|\s)(-C\b|--git-dir|--work-tree|--namespace)")
+_REV = re.compile(r"(--all\b|--reflog|--walk-reflogs|--source|[0-9a-f]*\d[0-9a-f]*(?<=[0-9a-f]{7})(\s|$|[:^~.])|"
+                  r"HEAD[~^@]|@[~^{]|ORIG_HEAD|FETCH_HEAD|MERGE_HEAD|origin/|refs/|stash@|\.\.)")
+_DOT_GIT = re.compile(r"(^|[\s'\"=/(])\.git(/|$|[\s'\";&|)])")
+_PATHISH = re.compile(r"^(\.|[\w@.+-]*/[^\s]*|[\w@+-][\w@.+-]*\.[A-Za-z][\w]{0,5})$")
 HISTORY_REFUSAL = ("Refused: git history and other refs are not available in this task. Work from the files as "
                    "they are; `git status`, `git diff`, `git grep`, `git stash` and `git checkout -- <path>` are allowed.")
 
 
+def _git_args_ok(sub: str, rest: str) -> bool:
+    """Arguments of a revision-taking subcommand: options, HEAD, and paths only."""
+    if _REV.search(rest):
+        return False
+    before, sep, _after = (rest + " ").partition(" -- ")
+    for tok in before.split():
+        tok = tok.strip("'\"")
+        if not tok or tok.startswith("-") or tok in ("HEAD", "--", "push", "pop", "apply", "drop", "list", "save", "clear"):
+            continue
+        if tok.startswith(">") or tok.startswith("2>") or tok.startswith("<"):
+            break                                        # shell redirection: the git arguments ended
+        if sub == "stash" and tok in ("show", "branch"):
+            return False
+        if not _PATHISH.match(tok) or re.fullmatch(r"v?\d+(\.\d+)*", tok):
+            return False                                 # a bare word here is a branch or tag name
+    return True
+
+
 def history_guard(command: str) -> str:
     """'' if the command may run, else the refusal text."""
-    if re.search(r"(^|[\s'\"=/])\.git/", command) or re.search(r"\bGIT_DIR\b", command):
+    if _DOT_GIT.search(command) or re.search(r"\bGIT_(DIR|WORK_TREE)\b", command):
         return HISTORY_REFUSAL
     for m in _GIT.finditer(command):
-        sub, rest = m.group(2), m.group(3)
-        if sub not in GIT_ALLOWED:
+        glob, sub, rest = m.group(1), m.group(2), m.group(3)
+        if sub not in GIT_ALLOWED or _GIT_GLOBAL_BAD.search(glob):
             return HISTORY_REFUSAL
-        if sub in ("worktree",) or _REV.search(rest):
-            return HISTORY_REFUSAL
-        if sub == "checkout" and " -- " not in rest + " " and rest.strip() not in (".", "-- ."):
-            return HISTORY_REFUSAL + " To discard changes to a file use `git checkout -- <path>`."
-        if sub == "ls-tree" or (sub == "stash" and re.search(r"\b(show|branch)\b", rest) and _REV.search(rest)):
-            return HISTORY_REFUSAL
+        if sub in GIT_REV_ARGS and not _git_args_ok(sub, rest):
+            return HISTORY_REFUSAL + (" To discard changes to a file use `git checkout -- <path>`." if sub == "checkout" else "")
     return ""
 
 
@@ -94,6 +113,8 @@ class Toolbox:
 
     def _path(self, path: str) -> str:
         path = (path or "").strip()
+        if ".git" in path.replace("\\", "/").split("/"):
+            raise PermissionError(HISTORY_REFUSAL)
         if path.startswith(self.main_root + "/"):
             return path[len(self.main_root) + 1:]
         return path

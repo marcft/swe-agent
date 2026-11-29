@@ -202,9 +202,20 @@ class TaskRunner:
                 self.log.event("task_end", passed=self.passed, gradings=self.n_gradings, cost=round(self.agent.gov.task_cost(self.k), 4),
                                secs=round(time.time() - self.t0, 1), graded=[(n, f, t) for n, f, t, _ in self.graded])
                 try:
-                    self.d.done(self.k, "solved" if self.passed else reason, self.log.iterations)
+                    self._done("solved" if self.passed else reason)
                 finally:
                     self.log.close()
+
+    def _done(self, reason: str):
+        """done(k), retried while the dispatcher refuses it (a grading of this task still running)."""
+        from dispatcher import DispatcherError
+        for _ in range(120):
+            try:
+                self.d.done(self.k, reason, self.log.iterations)
+                return
+            except DispatcherError as e:
+                self.log.event("done_refused", error=str(e))
+                time.sleep(10)
 
     def _solve(self):
         cfg, task = self.cfg, self.task
@@ -342,6 +353,10 @@ class TaskRunner:
             a = self.attempts[name]
             if self.closing:
                 return
+            if total <= 0:                               # the grading itself broke: no verdict, nothing to tell
+                self.graded.pop()
+                self.graded_patches.discard(patch)
+                return
             soft_over = time.time() - self.t0 > self.cfg["task_soft_s"]
             prev = [f for n, f, t, _ in self.graded[:-1] if n == name]
             reading = prompts.oracle_reading(failed, total, prev[-1] if prev else None, out.kept)
@@ -379,7 +394,12 @@ class TaskRunner:
         t_q = time.time()
         with self.agent.grading:
             t_g = time.time()
-            self.d.submit_patch(self.k, patch)
+            try:
+                patch.encode("utf-8")
+                self.d.submit_patch(self.k, patch)
+            except UnicodeEncodeError:                  # bytes git produced that are not UTF-8: write them back as they were
+                with open(self.d.patch_path(self.k), "wb") as f:
+                    f.write(patch.encode("utf-8", "surrogateescape"))
             ev = self.d.evaluate(self.k)
         failed, total = int(ev["tests_failed"]), int(ev["tests_total"])
         self.log.event("graded", failed=failed, total=total, attempt_no=ev.get("attempt"), patch_bytes=len(patch),
@@ -406,10 +426,15 @@ class TaskRunner:
             if ev[0] == "outcome":
                 self.running.discard(ev[1])
         candidates = [(n, o.patch) for n, o in self.ready if o.patch not in self.graded_patches]
-        for name, a in self.attempts.items():
-            patch = a.last_patch or a.current_patch()[0]
-            if patch and patch not in self.graded_patches:
-                candidates.append((name, patch))
+        seen_trees = set()
+        for name, a in reversed(list(self.attempts.items())):      # newest attempt first; one look per tree
+            patches = [a.last_patch]
+            if a.sb.workdir not in seen_trees:
+                seen_trees.add(a.sb.workdir)
+                patches.insert(0, a.current_patch()[0])            # work done after the last submit counts too
+            for patch in patches:
+                if patch and patch not in self.graded_patches and (name, patch) not in candidates:
+                    candidates.append((name, patch))
         if not candidates or self.agent.shutdown.is_set() or self.n_gradings >= self.cfg["max_gradings"]:
             return
         candidates.sort(key=lambda c: 0 if self.attempts[c[0]].tier == "expert" else 1)

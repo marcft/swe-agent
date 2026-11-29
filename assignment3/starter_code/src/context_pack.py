@@ -124,7 +124,7 @@ def build(sb, task: dict) -> dict:
                                   "X": "does NOT exist, nor does its directory"}.get(kind, "?"))
     hits, counts = {}, {}
     for ln in s.get("grep", []):
-        parts = ln.split("\t")
+        parts = ln.split("\t", 2 if ln.startswith("#COUNT\t") else 1)     # the hit text itself may contain tabs
         if parts[0] == "#COUNT" and len(parts) == 3:
             counts[parts[1]] = int(parts[2] or 0)
         elif len(parts) >= 2:

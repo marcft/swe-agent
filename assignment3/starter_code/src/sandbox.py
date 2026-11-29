@@ -127,6 +127,10 @@ class Sandbox:
         return self._post("/read", {"path": path, "cwd": self.workdir},
                           http_timeout=60)["content"]
 
+    def read_bytes(self, path: str) -> bytes:
+        import base64
+        return base64.b64decode(self._post("/readb", {"path": path, "cwd": self.workdir}, http_timeout=120)["b64"])
+
     def write_text(self, path: str, content: str) -> bool:
         """Write (creating parent dirs). Returns True if the file existed."""
         return self._post("/write", {"path": path, "content": content,

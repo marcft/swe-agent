@@ -19,9 +19,9 @@ DEFAULTS = {
     "transport": "auto",            # auto | messages (native /v1/messages) | chat (chat completions)
     "effort_standard": "medium",    # reasoning effort per tier ("" = do not send the parameter)
     "effort_expert": "low",
-    "max_tokens": 8000,
+    "max_tokens": 16000,
     "api_timeout_s": 240,
-    "api_retries": 6,
+    "api_retries": 6,               # quick tries; after them a retryable failure is retried until the attempt's deadline
     # --- run limits (the leaderboard's; local runs scale them by task count)
     "run_budget_usd": 10.0,
     "run_limit_s": 14400,

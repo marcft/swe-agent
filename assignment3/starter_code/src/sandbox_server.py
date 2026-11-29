@@ -34,6 +34,7 @@ Routes added by the harness (the four above are unchanged):
          Exact-match replace of one occurrence (or file creation), written atomically, followed
          by a syntax check of the result (Python, Go, JavaScript, JSON; TypeScript when the
          repository ships the compiler).
+    POST /readb  {path, cwd?}         -> {"b64"}                  the file's bytes, undecoded
     POST /batch  {ops: [{route, ...body}]} -> {"results": [...]}   several calls, one round trip
 
 Every request is served on its own thread, so several threads may use one
@@ -42,6 +43,7 @@ sandbox concurrently. Requires only the stdlib.
 
 import argparse
 import ast
+import base64
 import json
 import os
 import shutil
@@ -168,6 +170,14 @@ def do_read(path: str, cwd: str) -> dict:
         raise PathError(f"could not read {path}: {e}")
 
 
+def do_read_bytes(path: str, cwd: str) -> dict:
+    real = resolve(path, cwd)
+    if not os.path.isfile(real):
+        raise PathError(f"file not found: {path}")
+    with open(real, "rb") as f:
+        return {"b64": base64.b64encode(f.read()).decode()}
+
+
 def do_write(path: str, content: str, cwd: str) -> dict:
     real = resolve(path, cwd)
     if os.path.isdir(real):
@@ -199,7 +209,10 @@ def do_view(path: str, cwd: str, start=None, end=None, max_lines=400) -> dict:
     b = min(total, int(end) if end else total)
     b = min(b, a + int(max_lines) - 1)
     width = len(str(max(b, 1)))
-    text = "\n".join(f"{i:>{width}}  {lines[i - 1][:600]}" for i in range(a, b + 1))
+    def shown(ln: str) -> str:
+        return ln if len(ln) <= 600 else ln[:600] + f" [... line cut, {len(ln)} characters in all]"
+
+    text = "\n".join(f"{i:>{width}}  {shown(lines[i - 1])}" for i in range(a, b + 1))
     return {"text": text, "total_lines": total, "start": a, "end": b}
 
 
@@ -217,10 +230,10 @@ def syntax_check(real: str, cwd: str) -> str:
     try:
         if ext == ".py":
             try:
-                with open(real, "r", errors="replace") as f:
+                with open(real, "rb") as f:              # bytes: the parser honours the file's own encoding line
                     ast.parse(f.read())
-            except SyntaxError as e:
-                return f"line {e.lineno}: {e.msg}"
+            except (SyntaxError, ValueError) as e:
+                return f"line {getattr(e, 'lineno', '?')}: {getattr(e, 'msg', e)}"
             return ""
         if ext == ".json":
             try:
@@ -231,9 +244,8 @@ def syntax_check(real: str, cwd: str) -> str:
             return ""
         if ext == ".go" and shutil.which("gofmt"):
             cmd = ["gofmt", "-e", "-l", real]
-        elif ext in (".js", ".mjs", ".cjs") and shutil.which("node"):
-            cmd = ["node", "--check", real]
-        elif ext in (".ts", ".tsx") and shutil.which("node"):
+        elif ext in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs") and shutil.which("node"):
+            # the TypeScript parser reads JSX and ES modules; `node --check` rejects both in .js files
             cmd = ["node", "-e", _TS_CHECK, real]
         else:
             return ""
@@ -267,13 +279,16 @@ def do_edit(path: str, cwd: str, old, new: str, create: bool = False) -> dict:
     exists = os.path.isfile(real)
     if create or old in (None, ""):
         if exists and not create:
-            raise PathError(f"{path} exists: give `old` (the exact text to replace), or use create=true to overwrite the whole file")
+            raise PathError(f"{path} exists: give `old` (the exact text to replace). To rewrite the whole file, "
+                            "write it with the shell (cat > file <<'EOF' ... EOF).")
         content, where = new, "created" if not exists else "overwritten"
     else:
         if not exists:
             raise PathError(f"file not found: {path} (to create it, omit `old`)")
-        with open(real, "r", errors="replace") as f:
+        with open(real, "r", encoding="utf-8", errors="surrogateescape", newline="") as f:
             text = f.read()
+        if "\r\n" in text and "\r\n" not in old and "\n" in old:      # the model writes LF; the file is CRLF
+            old, new = old.replace("\n", "\r\n"), new.replace("\r\n", "\n").replace("\n", "\r\n")
         n = text.count(old)
         if n == 0:
             return {"ok": False, "message": "`old` was not found in the file. " + _near_miss(text, old), "syntax": ""}
@@ -289,7 +304,7 @@ def do_edit(path: str, cwd: str, old, new: str, create: bool = False) -> dict:
         content, where = text[:pos] + new + text[pos + len(old):], f"replaced at line {line}"
     os.makedirs(os.path.dirname(real), exist_ok=True)
     tmp = real + ".a3tmp"
-    with open(tmp, "w") as f:
+    with open(tmp, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
         f.write(content)
     if exists:
         shutil.copymode(real, tmp)
@@ -305,6 +320,8 @@ def dispatch(route: str, req: dict) -> dict:
         return do_exec(req["command"], req.get("timeout_s"), cwd, req.get("env"))
     if route == "/read":
         return do_read(req.get("path", ""), cwd)
+    if route == "/readb":
+        return do_read_bytes(req.get("path", ""), cwd)
     if route == "/write":
         if "content" not in req:
             raise PathError("missing required argument: content")

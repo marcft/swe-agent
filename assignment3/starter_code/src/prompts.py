@@ -86,3 +86,5 @@ APPROACHES = [
 
 NUDGE = "Continue with the tools. When the change is complete, call submit."
 REPEAT = "You have run this same command several times with the same result. Change approach."
+CUT_OFF = ("Your reply hit the output limit, so this call was not run. Send it again in smaller pieces: one edit per "
+           "call, and large new files in several parts.")

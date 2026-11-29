@@ -49,6 +49,13 @@ class Reply:
         self.text, self.calls, self.usage, self.stop, self.secs = text, calls, usage, stop, secs
 
 
+def _seconds(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
 def _parse_args(raw):
     if isinstance(raw, dict):
         return raw, ""
@@ -108,9 +115,12 @@ class LLM:
         except urllib.error.HTTPError as e:
             raw = e.read().decode(errors="replace")
             try:
-                return e.code, json.loads(raw)
+                data = json.loads(raw)
             except ValueError:
-                return e.code, {"error": {"message": raw[:300]}}
+                data = {"error": {"message": raw[:300]}}
+            if isinstance(data, dict):
+                data["_retry_after"] = _seconds(e.headers.get("retry-after"))
+            return e.code, data
 
 
 class Chat:
@@ -129,15 +139,26 @@ class Chat:
     def _dropped(self):
         return self.llm.dropped.setdefault(self.model, set())
 
-    def call(self, task, logger, iteration: int) -> Reply:
+    def call(self, task, logger, iteration: int, deadline: float = None) -> Reply:
+        """One model call. Failures that can pass (rate limits, overload, 5xx, dropped connections)
+        are retried with backoff, first quickly and then every half minute, until `deadline` (the
+        attempt's own): an outage is waited out instead of burning through the task list."""
         cfg = self.llm.cfg
-        last = ""
-        for attempt in range(cfg["api_retries"]):
+        last, attempt = "", 0
+        while True:
             if self.cancel is not None and self.cancel.is_set():
                 raise Cancelled()
-            t0 = time.time()
+            now = time.time()
+            timeout = cfg["api_timeout_s"]
+            if deadline is not None:
+                if now > deadline + 5 and attempt:
+                    raise LLMError(f"no reply before the deadline: {last}")
+                timeout = max(20.0, min(timeout, deadline - now + 30))
+            t0, retry_after = time.time(), None
             try:
-                status, err, reply = self._once()
+                status, err, reply = self._once(timeout)
+                if isinstance(err, tuple):
+                    err, retry_after = err
             except Cancelled:
                 raise
             except Exception as e:                       # connection reset, timeout, bad JSON
@@ -155,21 +176,29 @@ class Chat:
                                        self.last_input + u.get("output", 0), self.model)
                 return reply
             last = f"HTTP {status}: {err}"[:300]
+            attempt += 1
             if status == 400 and self._negotiate(err):
                 continue                                 # same request minus a parameter the API refuses
             if status not in RETRY_STATUS and status != 0:
                 raise LLMError(last)
-            backoff = min(2 ** attempt, 20) + random.random()
+            if deadline is None and attempt >= cfg["api_retries"]:
+                raise LLMError(f"gave up after {attempt} tries: {last}")
+            backoff = min(2 ** attempt, 30) + random.random()
+            if retry_after:
+                backoff = max(backoff, min(float(retry_after), 60.0))
             if logger is not None:
                 logger.api_retry(iteration, last, round(backoff, 1))
-            time.sleep(backoff)
-        raise LLMError(f"gave up after {cfg['api_retries']} tries: {last}")
+            end = time.time() + backoff
+            while time.time() < end:                     # stay responsive to cancellation while waiting
+                if self.cancel is not None and self.cancel.is_set():
+                    raise Cancelled()
+                time.sleep(min(1.0, max(0.05, end - time.time())))
 
     def _negotiate(self, err: str) -> bool:
         """A 400 that names an optional parameter: stop sending it to this model, try again."""
         text = (err or "").lower()
-        for name, needles in (("effort", ("effort",)), ("thinking", ("thinking",)),
-                              ("auto_cache", ("cache_control",)), ("max_tokens", ("max_completion_tokens",))):
+        for name, needles in (("effort", ("effort", "output_config")), ("auto_cache", ("cache_control",)),
+                              ("max_tokens", ("max_completion_tokens",))):
             if name not in self._dropped() and any(n in text for n in needles):
                 self._dropped().add(name)
                 return True
@@ -187,7 +216,7 @@ class MessagesChat(Chat):
             content.append({"type": "text", "text": note})
         self.messages.append({"role": "user", "content": content})
 
-    def _once(self):
+    def _once(self, timeout: float):
         cfg, dropped = self.llm.cfg, self._dropped()
         body = {"model": self.model, "max_tokens": cfg["max_tokens"], "messages": self.messages,
                 "system": [{"type": "text", "text": self.system, "cache_control": {"type": "ephemeral"}}],
@@ -197,17 +226,18 @@ class MessagesChat(Chat):
             body["cache_control"] = {"type": "ephemeral"}
         if self.effort and "effort" not in dropped:
             body["output_config"] = {"effort": self.effort}
-        status, data = self.llm._post_native(body, cfg["api_timeout_s"])
+        status, data = self.llm._post_native(body, timeout)
         if status != 200:
-            return status, json.dumps(data.get("error", data))[:400], None
+            return status, (json.dumps(data.get("error", data))[:400], data.get("_retry_after")), None
         content = data.get("content") or []
-        self.messages.append({"role": "assistant", "content": content})     # verbatim, thinking blocks included
         text = "".join(b.get("text", "") for b in content if b.get("type") == "text")
         calls = []
         for b in content:
             if b.get("type") == "tool_use":
                 args, err = _parse_args(b.get("input"))
                 calls.append(ToolCall(b["id"], b.get("name", ""), args, err))
+        if content:                                     # an empty assistant turn may not be sent back
+            self.messages.append({"role": "assistant", "content": content})     # verbatim, thinking blocks included
         u = data.get("usage") or {}
         usage = {"input": (u.get("input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0),
                  "cached": u.get("cache_read_input_tokens") or 0, "output": u.get("output_tokens") or 0}
@@ -224,7 +254,7 @@ class CompletionsChat(Chat):
         if note:
             self.messages.append({"role": "user", "content": note})
 
-    def _once(self):
+    def _once(self, timeout: float):
         import openai
         cfg, dropped = self.llm.cfg, self._dropped()
         kw = {"model": self.model, "messages": [{"role": "system", "content": self.system}] + self.messages,
@@ -233,24 +263,26 @@ class CompletionsChat(Chat):
         if self.effort and "effort" not in dropped:
             kw["reasoning_effort"] = self.effort
         try:
-            resp = self.llm.openai().chat.completions.create(**kw)
+            resp = self.llm.openai().chat.completions.create(timeout=timeout, **kw)
         except openai.APIStatusError as e:
-            return e.status_code, str(e)[:400], None
+            return e.status_code, (str(e)[:400], _seconds(e.response.headers.get("retry-after"))), None
         except openai.APIConnectionError as e:
             return 0, f"connection: {e}", None
         choice = resp.choices[0]
         msg = choice.message
         raw_calls = msg.tool_calls or []
-        entry = {"role": "assistant", "content": msg.content or (None if raw_calls else "")}
-        if raw_calls:
-            entry["tool_calls"] = [{"id": c.id, "type": "function",
-                                    "function": {"name": c.function.name, "arguments": c.function.arguments or "{}"}}
-                                   for c in raw_calls]
-        self.messages.append(entry)
-        calls = []
+        calls, stored = [], []
         for c in raw_calls:
             args, err = _parse_args(c.function.arguments)
             calls.append(ToolCall(c.id, c.function.name, args, err))
+            # arguments that did not parse (a reply cut off mid-call) are replayed as {}: an API that
+            # re-parses the history would otherwise refuse every later request
+            stored.append({"id": c.id, "type": "function",
+                           "function": {"name": c.function.name, "arguments": "{}" if err else (c.function.arguments or "{}")}})
+        entry = {"role": "assistant", "content": msg.content or (None if raw_calls else "(no text)")}
+        if stored:
+            entry["tool_calls"] = stored
+        self.messages.append(entry)
         u = resp.usage
         prompt = getattr(u, "prompt_tokens", 0) or 0
         details = getattr(u, "prompt_tokens_details", None)
