@@ -25,6 +25,9 @@ No model call has been made and no task has been run.
 Sonnet 5.5 on purpose). Standard and starter = `claude-haiku-5-5`, with `claude-haiku-4-5` as
 the pessimistic standard-tier check.
 
+**Spend cap.** `DEV_BUDGET_USD` is 170: real dollars for the whole project, set by the owner on
+2026-11-29. Report at 80% (136) and stop at the cap.
+
 **Not yet verified.**
 
 - `scripts/env.sh` end to end with a real key, and the runner's own egress check against the

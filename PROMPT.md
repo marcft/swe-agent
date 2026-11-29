@@ -1,6 +1,6 @@
 # Build prompt
 
-This is the brief for the agent that builds and tunes the harness. In a new Claude Code session opened on this repository, say: "Read PROMPT.md and follow it. DEV_BUDGET_USD is <amount>." `docs/DESIGN.md` holds the reasoning behind it and `CLAUDE.md` the repository's working rules.
+This is the brief for the agent that builds and tunes the harness. In a new Claude Code session opened on this repository, say: "Read PROMPT.md and follow it." The spend cap, `DEV_BUDGET_USD`, is recorded in `NOTES.md`. `docs/DESIGN.md` holds the reasoning behind it and `CLAUDE.md` the repository's working rules.
 
 ---
 
@@ -73,7 +73,7 @@ Checking. Before each freeze, have a fresh-context subagent review src/ for bugs
 - General mechanisms only. Nothing in src/ or its prompts may key on a task, repository name, file path or test name; knowledge at the level of a language or toolchain is fine. No gold patches, hidden tests or grader output in src/. You may read grader logs for tuning tasks after a run to classify failure types, and only to improve general mechanisms. These are the course's rules, and the result is only worth showing if it follows them.
 - Task images may contain git history beyond the checked-out commit. The harness must not read it; refuse such commands in the shell tool and note what you find in NOTES.md so I can report it.
 - Leave dispatcher/, madsOpt.py and evaluation_scripts/ unmodified in the submission tree. Never hard-code the API URL or commit the key.
-- Spend: cap each local run at $0.40 per task at course prices, and the whole project at DEV_BUDGET_USD of real spend, the amount I give you when I start the session (ask if I did not). Tell me when 80% is used and stop at the cap.
+- Spend: cap each local run at $0.40 per task at course prices, and the whole project at DEV_BUDGET_USD of real spend, the amount recorded in NOTES.md (ask if it is missing). Tell me when 80% is used and stop at the cap.
 - Ask me before: spending past a cap, contacting anyone, or deleting Docker images or data you did not create. Installing local dev dependencies, running Docker and running local evaluations inside the caps need no approval.
 - If CS2680_API_KEY, A3_API_UPSTREAM or any of the three model ids is not set, read the code, write the plan to NOTES.md, and stop to tell me.
 - REPORT.md is what the instructor will read. Keep it factual, name the stand-in models and how they map to the three tiers, and never present local numbers as leaderboard results.
