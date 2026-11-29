@@ -2,6 +2,38 @@
 
 Running state for whoever picks this up next. Newest entries first.
 
+## 2026-11-29 (evening): ladder v2 frozen, held-out check in progress
+
+**State.** Seven experiment rounds are done (`experiments/ROUNDS.md`). The harness is ladder v2:
+one time-bounded standard attempt, the expert only after a failed grading, from a clean tree,
+with two repair rounds. On the 20 tuning tasks it solves 20/20 with both pairings (Haiku 5.5 or
+Haiku 4.5 as the cheap tier, Sonnet 5 as the expert); see the table at the end of ROUNDS.md.
+`REPORT.md` is drafted; its `@@...@@` markers are filled from the held-out runs.
+
+**What is running / next, in order.**
+
+1. `python3 scripts/images.py use heldout a3_starter` (held-out images plus the A3 starter five).
+2. A second fresh-context review of src/ (changes since commit 5ef15dc); fix what blocks, then
+   tag `freeze-v2`. Nothing in src/ changes after the tag.
+3. The held-out queue (`heldout_ladder_55_a/b/c`, `heldout_exp_solo_low`, `heldout_exp_solo_high`,
+   `heldout_ladder_45_a`, `heldout_std_solo`, `heldout_std45_solo`), each through
+   `scripts/dev_run.py --set heldout`. Held-out traces are read only after all runs are in.
+4. In `assignment3/starter_code`: fill `dispatcher/student_name.json` with a neutral label, run
+   `python3 evaluation_scripts/run_all.py --limit 0`, build `src.zip`, run `scripts/scan_src.py`.
+5. Fill REPORT.md from `scripts/report_tables.py`; check every number against `runs/*/score.json`.
+
+**Things a new session must know.**
+
+- Redo the Docker storage switch before pulling images (`/etc/docker/daemon.json` with
+  `{"features": {"containerd-snapshotter": false}}`, then restart dockerd). Only ~15 images fit.
+- `runs/` (archives with grader output and traces) is gitignored and lives only in the session's
+  container. `experiments/results.tsv` and ROUNDS.md are the durable record.
+- The relay must be the current `scripts/api_relay.py`: an earlier version rewrote
+  `Accept-Encoding` and made the harness fall back to the chat transport. `dev_run.py` records
+  the transport each run actually used in `runs/<name>/env.json`; check it.
+- Never stop processes with a pattern match while a run is live (a review subagent once nearly
+  killed the sandboxes of a running evaluation with `pkill -f sandbox_server.py`).
+
 ## 2026-11-29 (later): harness built, recon done, baselines running
 
 **Where things are.** `assignment3/starter_code/src/` now holds a working harness (see "Code map"
