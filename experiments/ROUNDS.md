@@ -186,3 +186,28 @@ fixed (see the commit "apply fresh-context review fixes"). One more fix came fro
 `ladder_v2_55_a`: an attempt's time cap was only checked between tool calls, so a build started
 just before the cap overran it by up to 170 s; shell commands are now clamped to the attempt's
 remaining time.
+
+Result. `ladder_v2_45_b`: 15/15, $0.0968 and 124.5 s per solved. Two repetitions on the weak
+pairing agree (15/15 twice, $0.097-0.102, 125-130 s). Ladder v2 is kept.
+
+## An accident worth a round: the chat-completions transport on the heavy batch
+
+While making the relay's usage log read compressed responses I broke the native probe (the relay
+rewrote `Accept-Encoding: identity` to `gzip`), so the first two heavy-batch runs fell back to
+chat completions, as the harness is built to do. Found from the usage log (no cached tokens),
+fixed, and `dev_run.py` now records the transport each run actually used. The two runs are kept
+as `heavy_chat_ladder_v2_55` and `heavy_chat_ladder_v2_45` because they show the harness on the
+grader's interface without prompt caching: 5/5 on both pairings, at $0.011 per solved on the
+strong pairing but $0.37 on the weak one. One expert intervention cost $0.5-1.0 there (every step
+re-sends the whole history at full input price) and the run reached its budget stop.
+
+## Round 7: shorten old observations when the API does not cache (`nocache_keep`)
+
+The brief's own contingency. Hypothesis. If an attempt sees three prompts in a row of at least
+6,000 tokens with no cached token, the API is not caching, and append-only history has no
+benefit left. From then on tool results older than the newest four are cut to 800 characters
+(head and tail). On the chat-completions transport with the weak pairing this should cut dollars
+per solved by at least 20% against $0.37 on the heavy batch without losing a solve; on a caching
+API it never triggers, so native results are unchanged.
+
+Run: `heavy_chat_ladder_v2_45_mask` against `heavy_chat_ladder_v2_45`.

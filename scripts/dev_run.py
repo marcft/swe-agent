@@ -79,9 +79,16 @@ def main():
         for line in f:
             if json.loads(line).get("session") == session:
                 g.write(line)
+    transport = overrides.get("transport", "auto")
+    try:                                              # what the harness actually used, from its own start-up line
+        import re
+        m = re.search(r"\[harness\] \S+ transport=(\w+)", open(os.path.join(out, "run_logs", "agent.log")).read())
+        transport = m.group(1) if m else transport
+    except OSError:
+        pass
     json.dump({"name": a.name, "set": a.set, "keys": keys, "overrides": overrides, "limits": limits,
                "commit": commit + ("+dirty" if dirty else ""), "rc": rc, "started": t0, "ended": time.time(),
-               "transport": overrides.get("transport", "auto"),
+               "transport": transport,
                "models": {t: os.environ.get(f"CS2680_MODEL_{t.upper()}") for t in ("expert", "standard", "starter")},
                "machine": f"{os.cpu_count()} CPUs, Claude Code cloud session"},
               open(os.path.join(out, "env.json"), "w"), indent=1)

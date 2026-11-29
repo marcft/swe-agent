@@ -136,8 +136,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else None
         headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
-        if any(k.lower() == "accept-encoding" for k in headers):      # keep to codings the usage log can read
-            headers = {k: ("gzip" if k.lower() == "accept-encoding" else v) for k, v in headers.items()}
+        # A client that accepts compression gets gzip (which the usage log can read) and nothing else;
+        # a client that asked for none (`identity`, or no header) is left alone.
+        headers = {k: ("gzip" if k.lower() == "accept-encoding" and "gzip" in v.lower() else v) for k, v in headers.items()}
         try:
             conn = _connect()
             conn.request(self.command, self.path, body=body, headers=headers)

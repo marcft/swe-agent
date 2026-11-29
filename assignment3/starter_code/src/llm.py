@@ -28,6 +28,7 @@ import urllib.request
 
 from .config import model_id
 
+MASK_NOTE = "of this earlier output were dropped to save context; run the command again if you need them"
 RETRY_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 529}
 
 
@@ -137,6 +138,8 @@ class Chat:
         self.n_calls = 0
         self.tokens = {"input": 0, "cached": 0, "output": 0}
         self.last_input = 0               # prompt size of the latest call (context length)
+        self.uncached_streak = 0          # consecutive large prompts that read nothing from a cache
+        self.masking = False              # the API does not cache: old observations are shortened
 
     def _dropped(self):
         return self.llm.dropped.setdefault(self.model, set())
@@ -157,6 +160,8 @@ class Chat:
                     raise LLMError(f"no reply before the deadline: {last}")
                 timeout = max(20.0, min(timeout, deadline - now + 30))
             t0, retry_after = time.time(), None
+            if self.masking:
+                self._mask_old(cfg["nocache_keep"], cfg["nocache_chars"])
             try:
                 status, err, reply = self._once(timeout)
                 if isinstance(err, tuple):
@@ -172,6 +177,12 @@ class Chat:
                 for k in self.tokens:
                     self.tokens[k] += u.get(k, 0)
                 self.last_input = u.get("input", 0) + u.get("cached", 0)
+                # Append-only history is only cheap when the API caches the prefix. Three large prompts
+                # in a row with no cached token mean it does not: from then on shorten old observations.
+                if self.last_input >= cfg["nocache_min_prompt"]:
+                    self.uncached_streak = 0 if u.get("cached", 0) else self.uncached_streak + 1
+                    if self.uncached_streak >= 3 and cfg["nocache_keep"] > 0:
+                        self.masking = True
                 u["cost"] = self.llm.gov.charge(self.tier, task, u)
                 if logger is not None:
                     logger.api_request(iteration, self.last_input, u.get("output", 0),
@@ -195,6 +206,14 @@ class Chat:
                 if self.cancel is not None and self.cancel.is_set():
                     raise Cancelled()
                 time.sleep(min(1.0, max(0.05, end - time.time())))
+
+    @staticmethod
+    def _masked(text: str, limit: int):
+        """None if `text` is short or already shortened, else its head and tail."""
+        if not isinstance(text, str) or len(text) <= limit or MASK_NOTE in text:
+            return None
+        half = limit // 2
+        return f"{text[:half]}\n[... {len(text) - limit} characters {MASK_NOTE} ...]\n{text[-half:]}"
 
     def _negotiate(self, err: str) -> bool:
         """A 400 that names an optional parameter: stop sending it to this model, try again."""
@@ -221,6 +240,13 @@ class MessagesChat(Chat):
         if note:
             content.append({"type": "text", "text": note})
         self.messages.append({"role": "user", "content": content})
+
+    def _mask_old(self, keep: int, limit: int):
+        blocks = [b for m in self.messages if m["role"] == "user" for b in m["content"] if b.get("type") == "tool_result"]
+        for b in blocks[:-keep]:
+            short = self._masked(b.get("content"), limit)
+            if short is not None:
+                b["content"] = short
 
     def _once(self, timeout: float):
         dropped = self._dropped()
@@ -259,6 +285,13 @@ class CompletionsChat(Chat):
             self.messages.append({"role": "tool", "tool_call_id": i, "content": t or "(no output)"})
         if note:
             self.messages.append({"role": "user", "content": note})
+
+    def _mask_old(self, keep: int, limit: int):
+        results = [m for m in self.messages if m["role"] == "tool"]
+        for m in results[:-keep]:
+            short = self._masked(m.get("content"), limit)
+            if short is not None:
+                m["content"] = short
 
     def _once(self, timeout: float):
         import openai
