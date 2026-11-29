@@ -9,6 +9,7 @@ resumed with feedback (the reading of a failed grading) on the same trajectory.
     out = a.resume(text)     # after a failed grading: same conversation, more steps
 """
 import json
+import queue
 import threading
 import time
 
@@ -40,6 +41,8 @@ class Attempt:
         self.cancel = threading.Event()
         self.chat = env.llm.chat(tier, prompts.SYSTEM, TOOLS)
         self.chat.cancel = self.cancel
+        system = prompts.SYSTEM + (prompts.SUBMIT_EARLY if env.cfg["async_submit"] else "")
+        self.chat.system = system
         self.chat.add_user(prompts.first_message(task, pack["text"], brief))
         self.tools = Toolbox(sb, env.cfg, env.main_root)
         self.steps = 0
@@ -49,6 +52,10 @@ class Attempt:
         self.started = None
         self.deadline = None
         self.last_patch = ""
+        self.inbox = queue.Queue()        # feedback from the ladder while this attempt is running
+        self.on_draft = None              # set by the ladder: called with (patch, kept) on the first submit
+        self.drafted = False
+        self.last_status = ""
 
     # -- public --------------------------------------------------------------
     def run(self) -> Outcome:
@@ -113,6 +120,9 @@ class Attempt:
                       calls=[{"name": c.name, "args": _clip(c.args)} for c in reply.calls])
             if not reply.calls:
                 idle += 1
+                if not self.inbox.empty():
+                    self.chat.add_user(self.inbox.get())
+                    continue
                 if idle > 2:
                     return Outcome("stalled")
                 self.chat.add_user(prompts.NUDGE if reply.stop != "max_tokens" else
@@ -143,7 +153,8 @@ class Attempt:
                 log.tool_result(it, c.name, text, is_err)
                 results.append((c.id, text, is_err))
             if submit is not None:
-                findings, patch, kept, skipped = gate.check(self.sb, self.task, self.pack["base"])
+                draft = bool(cfg["async_submit"]) and self.on_draft is not None and not self.drafted
+                findings, patch, kept, skipped = gate.check(self.sb, self.task, self.pack["base"], compile=not draft)
                 log.event("gate", attempt=self.name, it=it, findings=findings, files=[p for _, p in kept],
                           skipped=[p for p, _ in skipped], patch_bytes=len(patch))
                 refuse = bool(findings) and (not patch or self.gate_refusals < cfg["gate_overrides"])
@@ -155,6 +166,12 @@ class Attempt:
                     if not patch and self.gate_refusals > 3:
                         self.chat.add_results(results)
                         return Outcome("stalled", detail="empty patch")
+                elif draft:                              # graded in the background; this attempt keeps verifying
+                    self.drafted = True
+                    self.last_patch = patch
+                    self.on_draft(patch, kept)
+                    log.tool_result(it, "submit", "submitted; grading in the background", False)
+                    results.append((submit.id, prompts.DRAFT_SUBMITTED, False))
                 else:
                     log.tool_result(it, "submit", f"submitted for grading ({len(patch)} bytes)", False)
                     self.pending = (submit.id, results)
@@ -168,6 +185,8 @@ class Attempt:
             elif secs_left < 45 and not getattr(self, "_time_warned", False):
                 self._time_warned = True
                 note = "Time is almost up. Call submit now with what you have."
+            while not self.inbox.empty():
+                note = (self.inbox.get() + "\n" + note).strip()
             self.chat.add_results(results, note)
 
     def _remember(self, call, is_err):

@@ -156,7 +156,7 @@ class TaskRunner:
         self.n_gradings = 0
         self.passed = False
         self.expert_started = False
-        self.followups = 0
+        self.followups = {}               # attempt name -> repair rounds used
         self.sb = None
         self.pack = None
         self.env = None
@@ -239,12 +239,14 @@ class TaskRunner:
     def _launch(self, attempt: Attempt, resume=None):
         self.attempts[attempt.name] = attempt
         self.running.add(attempt.name)
+        attempt.on_draft = lambda patch, kept, n=attempt.name: self.events.put(("draft", n, Outcome("draft", patch, kept)))
 
         def work():
             try:
                 out = attempt.run() if resume is None else attempt.resume(*resume)
             except Exception as e:
                 out = Outcome("error", detail=f"{type(e).__name__}: {e}")
+            attempt.last_status = out.status
             self.events.put(("outcome", attempt.name, out))
 
         threading.Thread(target=work, name=f"t{self.k}-{attempt.name}", daemon=True).start()
@@ -320,6 +322,10 @@ class TaskRunner:
             if out.patch and out.patch not in self.graded_patches and out.status != "cancelled":
                 self.ready.append((name, out))
             self.log.event("outcome", attempt=name, status=out.status, patch_bytes=len(out.patch), detail=out.detail)
+        elif kind == "draft":
+            _, name, out = ev
+            if out.patch not in self.graded_patches:
+                self.ready.append((name, out))
         elif kind == "graded":
             _, name, failed, total, patch, out = ev
             self.grading_now = False
@@ -328,15 +334,23 @@ class TaskRunner:
                 self.passed = True
                 return
             a = self.attempts[name]
-            soft_over = time.time() - self.t0 > self.cfg["task_soft_s"]
-            if a.tier == "standard":
-                if self.cfg["expert"] and not self.expert_started and not soft_over:
-                    self._start_expert()
-            elif self.followups < self.cfg["expert_followups"] and not soft_over and self.agent.gov.may_spend(0.03):
-                self.followups += 1
+            if name in self.running:                    # a draft failed while its author is still at work
                 prev = [f for n, f, t, _ in self.graded[:-1] if n == name]
-                text = prompts.oracle_reading(failed, total, prev[-1] if prev else None, out.kept)
-                self._launch(a, resume=(text, max(8, self.cfg["expert_steps"] // 2), self.cfg["expert_secs"] / 2))
+                a.inbox.put("Result of the version you submitted earlier. "
+                            + prompts.oracle_reading(failed, total, prev[-1] if prev else None, out.kept))
+                return
+            soft_over = time.time() - self.t0 > self.cfg["task_soft_s"]
+            prev = [f for n, f, t, _ in self.graded[:-1] if n == name]
+            reading = prompts.oracle_reading(failed, total, prev[-1] if prev else None, out.kept)
+            limit = self.cfg["standard_followups"] if a.tier == "standard" else self.cfg["expert_followups"]
+            if self.followups.get(name, 0) < limit and not soft_over and self.agent.gov.may_spend(0.03) \
+                    and a.last_status in ("submitted", "steps"):
+                self.followups[name] = self.followups.get(name, 0) + 1
+                steps = self.cfg["standard_steps"] if a.tier == "standard" else self.cfg["expert_steps"]
+                secs = self.cfg["standard_secs"] if a.tier == "standard" else self.cfg["expert_secs"]
+                self._launch(a, resume=(reading, max(8, steps // 2), secs / 2))
+            elif a.tier == "standard" and self.cfg["expert"] and not self.expert_started and not soft_over:
+                self._start_expert()
 
     def _grade_next(self):
         name, out = self.ready.pop(0)

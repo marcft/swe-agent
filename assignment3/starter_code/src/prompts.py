@@ -69,3 +69,10 @@ def steps_note(left: int) -> str:
 
 NUDGE = "Continue with the tools. When the change is complete, call submit."
 REPEAT = "You have run this same command several times with the same result. Change approach."
+
+DRAFT_SUBMITTED = ("Submitted. The hidden tests are running on this version in the background and the result will be "
+                   "reported to you here. Meanwhile, check your change yourself: build what you touched and run the "
+                   "most relevant existing tests. If you find a problem, fix it and call submit again; if everything "
+                   "checks out, call submit again to confirm.")
+SUBMIT_EARLY = ("\n- Call `submit` as soon as the change is complete, before any slow build or test run: grading takes "
+                "about a minute and runs in the background while you verify, and you can submit again.")

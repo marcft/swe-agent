@@ -33,6 +33,7 @@ DEFAULTS = {
     "standard_candidates": 1,       # rung 1: parallel standard attempts per task (0 = none)
     "standard_steps": 25,
     "standard_secs": 240,
+    "standard_followups": 0,        # repair rounds a standard attempt gets after a failed grading
     "expert": True,                 # rung 2 exists
     "expert_timer_s": 240,          # start the expert if nothing was submitted by then
     "expert_steps": 20,
@@ -46,6 +47,7 @@ DEFAULTS = {
     "bash_timeout_s": 120,
     "bash_timeout_max_s": 300,
     "gate_overrides": 2,            # after this many gate refusals a non-empty patch goes through
+    "async_submit": False,          # the first submit is graded in the background while the attempt verifies
     "self_audit": False,            # first submit returns the diff for a requirement-by-requirement check
 }
 

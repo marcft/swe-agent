@@ -121,13 +121,14 @@ def compile_findings(sb, kept):
     return findings
 
 
-def check(sb, task: dict, base: str):
-    """-> (findings, patch, kept, skipped). Empty findings = the patch may be graded."""
+def check(sb, task: dict, base: str, compile: bool = True):
+    """-> (findings, patch, kept, skipped). Empty findings = the patch may be graded.
+    compile=False skips the build check (a draft that the grader will compile anyway)."""
     patch, kept, skipped = build_patch(sb, base)
     if not patch.strip():
         why = "The patch is empty: no source file is changed."
         if skipped:
             why += " Changed files that do not count: " + ", ".join(p for p, _ in skipped[:8])
         return [why], "", kept, skipped
-    findings = compile_findings(sb, kept) + interface_findings(sb, task.get("interface", ""))
+    findings = (compile_findings(sb, kept) if compile else []) + interface_findings(sb, task.get("interface", ""))
     return findings, patch, kept, skipped
