@@ -180,6 +180,7 @@ class TaskRunner:
         self.pack = None
         self.env = None
         self.done_called = False
+        self.closing = False
 
     # -- lifecycle -------------------------------------------------------------
     def run(self):
@@ -223,7 +224,9 @@ class TaskRunner:
                 self._launch(Attempt(f"s{i}", "standard", task, tree, self._pack_for(tree), self.env,
                                      cfg["standard_steps"], cfg["standard_secs"],
                                      prompts.APPROACHES[i % len(prompts.APPROACHES)]))
-        expert_at = self.t0 + (cfg["expert_timer_s"] if n_std else 0) if cfg["expert"] else None
+        expert_at = None                  # when the expert starts regardless of evidence (None = never by the clock)
+        if cfg["expert"] and (not n_std or cfg["expert_timer_s"] > 0):
+            expert_at = self.t0 + (cfg["expert_timer_s"] if n_std else 0)
         while True:
             now = time.time()
             if self.passed or now >= hard or self.agent.gov.must_wrap_up() or self.agent.shutdown.is_set():
@@ -231,7 +234,10 @@ class TaskRunner:
             if expert_at is not None and not self.expert_started and now >= expert_at:
                 self._start_expert()
             if not self.grading_now and self.ready:
-                self._grade_next()
+                if self.n_gradings < cfg["max_gradings"]:
+                    self._grade_next()
+                else:
+                    self.ready.clear()
             if not self.running and not self.grading_now and not self.ready:
                 if self._nothing_left(expert_at):
                     break
@@ -243,6 +249,7 @@ class TaskRunner:
             except queue.Empty:
                 continue
             self._handle(ev)
+        self.closing = True                           # from here on nothing new is launched
         for a in self.attempts.values():
             a.cancel.set()
         if not self.passed:
@@ -270,8 +277,8 @@ class TaskRunner:
 
         threading.Thread(target=work, name=f"t{self.k}-{attempt.name}", daemon=True).start()
 
-    def _tree(self, name: str, apply_patch: str = ""):
-        tree, note = trees.make(self.sb, self.pack, name, apply_patch)
+    def _tree(self, name: str):
+        tree, note = trees.make(self.sb, self.pack, name)
         self.log.event("tree", name=name, ok=tree is not None, note=note[-400:])
         return tree
 
@@ -280,18 +287,15 @@ class TaskRunner:
         self.expert_started = True
         if not self.agent.gov.may_spend(0.05):
             return
-        brief, base_patch = self._brief()
+        brief = self._brief()
         busy_main = any(self.attempts[n].sb.workdir == self.sb.workdir for n in self.running)
-        used_main = any(a.sb.workdir == self.sb.workdir for a in self.attempts.values())
-        tree = self.sb
-        if busy_main or used_main:
-            tree = self._tree("x0", base_patch)
-            if tree is None:
-                if busy_main:
-                    for n in list(self.running):
-                        self.attempts[n].cancel.set()
-                self.sb.sh("git stash -u >/dev/null 2>&1; git checkout -- . 2>/dev/null; git clean -fdq 2>/dev/null", 60)
-                tree = self.sb
+        tree = self._tree("x0") if busy_main else None
+        if tree is None:                              # the main checkout, put back to the base commit
+            for n in list(self.running):
+                if self.attempts[n].sb.workdir == self.sb.workdir:
+                    self.attempts[n].cancel.set()
+            self.sb.sh("git reset -q --hard HEAD 2>&1; git clean -fdq 2>&1", 120)
+            tree = self.sb
         self.log.event("expert_start", tree=tree.workdir, after=round(time.time() - self.t0, 1), brief=brief[:6000])
         self._launch(Attempt("x0", "expert", self.task, tree, self._pack_for(tree), self.env,
                              cfg["expert_steps"], cfg["expert_secs"], brief))
@@ -303,34 +307,21 @@ class TaskRunner:
         pack["text"] = pack["text"].replace("Repository root: " + self.sb.workdir, "Repository root: " + tree.workdir)
         return pack
 
-    def _brief(self):
-        """What the earlier attempts leave for the expert: results, files, commands, diffs."""
+    def _brief(self) -> str:
+        """What the earlier attempts leave for the expert: how they ended, which files they worked
+        on, which commands ran cleanly. Not their diffs: an expert that starts from a weaker
+        model's near miss repairs it worse than it solves the task from a clean tree."""
         if not self.attempts:
-            return "", ""
-        lines = ["# Earlier attempts by a weaker model (evidence, not ground truth)"]
-        best, base_patch = None, ""
-        for name, failed, total, patch in self.graded:
-            if best is None or failed < best[1]:
-                best = (name, failed, total, patch)
+            return ""
+        lines = ["# Earlier attempts by a weaker model (context only; their changes are not in your tree)"]
         for name, a in self.attempts.items():
             g = [(f, t) for n, f, t, _ in self.graded if n == name]
-            status = f"graded: {g[-1][0]} of {g[-1][1]} hidden tests failed" if g else (
-                "still working, nothing submitted yet" if name in self.running else "ended without a graded patch")
+            status = f"its patch failed {g[-1][0]} of {g[-1][1]} hidden tests" if g else (
+                "still working, nothing graded yet" if name in self.running else "ended without a graded patch")
             s = a.summary()
             lines.append(f"- Attempt {name}: {status}. Files it worked on: {', '.join(s['files']) or 'none'}."
                          + (f" Commands that ran cleanly: {' ; '.join(s['test_cmds'])}" if s["test_cmds"] else ""))
-        if best is not None:
-            name, failed, total, patch = best
-            near = 0 < failed <= total // 2
-            if near:
-                base_patch = patch
-                lines.append(f"Attempt {name}'s patch is a near miss ({failed} of {total} failing) and is already applied "
-                             "in your tree: find what it misses or gets wrong and repair it.")
-            else:
-                lines.append(f"Attempt {name}'s patch failed {failed} of {total}. Your tree is clean. Its diff is below "
-                             "for reference; take from it only what you have checked.")
-            lines.append("```diff\n" + patch[:12000] + ("\n... (truncated)" if len(patch) > 12000 else "") + "\n```")
-        return "\n".join(lines), base_patch
+        return "\n".join(lines)
 
     # -- events ------------------------------------------------------------------
     def _handle(self, ev):
@@ -349,6 +340,8 @@ class TaskRunner:
                 self.passed = True
                 return
             a = self.attempts[name]
+            if self.closing:
+                return
             soft_over = time.time() - self.t0 > self.cfg["task_soft_s"]
             prev = [f for n, f, t, _ in self.graded[:-1] if n == name]
             reading = prompts.oracle_reading(failed, total, prev[-1] if prev else None, out.kept)
@@ -417,7 +410,7 @@ class TaskRunner:
             patch = a.last_patch or a.current_patch()[0]
             if patch and patch not in self.graded_patches:
                 candidates.append((name, patch))
-        if not candidates or self.agent.shutdown.is_set():
+        if not candidates or self.agent.shutdown.is_set() or self.n_gradings >= self.cfg["max_gradings"]:
             return
         candidates.sort(key=lambda c: 0 if self.attempts[c[0]].tier == "expert" else 1)
         name, patch = candidates[0]

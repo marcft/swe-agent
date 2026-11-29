@@ -31,16 +31,17 @@ DEFAULTS = {
     "grading_slots": 3,
     # --- ladder
     "standard_candidates": 1,       # rung 1: parallel standard attempts per task (0 = none)
-    "standard_steps": 25,
-    "standard_secs": 240,
+    "standard_steps": 60,           # a loose guard: small models take many small steps, so time is the real cap
+    "standard_secs": 300,
     "standard_followups": 0,        # repair rounds a standard attempt gets after a failed grading
     "expert": True,                 # rung 2 exists
-    "expert_timer_s": 240,          # start the expert if nothing has passed by then
-    "expert_steps": 20,
-    "expert_secs": 420,
-    "expert_followups": 1,          # rung 3: gradings after the expert's first failed one
-    "task_soft_s": 540,             # no new rung after this
-    "task_hard_s": 900,             # submit the best patch and end the task
+    "expert_timer_s": 0,            # > 0: also start the expert this long after the task opened if nothing passed
+    "expert_steps": 40,
+    "expert_secs": 600,
+    "expert_followups": 2,          # rung 3: repair rounds after a failed expert grading
+    "max_gradings": 4,              # per task
+    "task_soft_s": 900,             # no new rung or repair round after this
+    "task_hard_s": 1320,            # cancel what is running and hand in the best patch
     "warmup": False,                # rung 0 starts a low-priority background build of the likely packages
     # --- loop
     "obs_chars": 6000,              # cap per tool observation (head and tail kept)

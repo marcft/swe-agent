@@ -130,3 +130,43 @@ the candidates' diffs, 20 steps; one follow-up after a failed expert grading) so
 beat both single-model baselines on solves and on cost.
 
 Run: `ladder_v1_45_a`; a repeat if the result is close to a baseline.
+
+Result. `ladder_v1_45_a`: 8/15 solved, $0.146 and 254 s per solved, 34 gradings, wall 2032 s.
+Worse than the expert alone on this pairing (11/15, $0.145, 107 s). Refuted.
+
+What the traces show (per-attempt timeline of all 15 tasks):
+
+- The 25-step cap ended 24 of 30 standard attempts mid-work. Haiku 4.5 takes many small steps
+  (one tool call each, 1-2 s), so 25 steps is 30-60 s of work on Python and TypeScript tasks; the
+  half-finished trees were graded and failed. With 50 steps the same model alone solved 6; here
+  the standard rung produced 4 passes.
+- Pre-applying a "near-miss" diff hurt the expert. On the four tasks where a weak patch failing
+  under half the tests was applied to the expert's tree, the expert solved 1; alone, from a clean
+  tree, it solves 3 of those 4. It repairs around the weak model's approach instead of doing its
+  own (the design's experiment 5, refuted).
+- The expert's own caps were too tight: it used 12-45 steps alone, and with 20 steps or 420 s it
+  was cut off on 4 tasks, twice on Go tasks where two standard candidates were still building on
+  the same single CPU.
+- Timer starts put three agents on one CPU for Go builds; one expert managed 11 steps in 556 s.
+- Follow-ups after a failed expert grading did convert (two tasks passed on the second or third
+  grading), so the repair rung is worth keeping.
+- 34 gradings for 15 tasks kept the three slots full: waits of up to 142 s for a slot.
+
+Decision: ladder v1's parameters and the near-miss hand-over are dropped. Rebuilt as v2 below.
+
+## Round 6: ladder v2, built from round 5's evidence (`ladder_v2_45`)
+
+Changes against v1, all motivated above: one standard attempt instead of two; it is bounded by
+time (300 s) with a loose step guard (60), not by 25 steps; the expert starts only on evidence
+(the standard patch failed its grading, or the attempt ended without one), not on a timer; it
+starts from the clean base commit in the main checkout, and its brief lists how the earlier
+attempt ended and which files it touched but carries no diff; it gets 40 steps and 600 s and up
+to two repair rounds; at most four gradings per task.
+
+Hypothesis. On Haiku 4.5 + Sonnet 5 this solves at least 12 of 15 (the union of what the two
+models solve alone is 13) for under $0.11 per solved, cheaper than the expert alone ($0.145),
+at no more than about 170 s per solved. On Haiku 5.5 + Sonnet 5 it should match the standard
+alone on solves (14-15) at under $0.02 per solved, and be no slower, because the 300 s bound
+ends the slow local verification of drafts that already pass.
+
+Runs: `ladder_v2_45_a` (weak pairing), `ladder_v2_55_a` (strong pairing), repeats as needed.

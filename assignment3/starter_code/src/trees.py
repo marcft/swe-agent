@@ -15,7 +15,7 @@ LINK_IGNORED = (
 )
 
 
-def make(sb, pack: dict, name: str, apply_patch: str = ""):
+def make(sb, pack: dict, name: str):
     """-> (Sandbox bound to the new tree, note) or (None, why)."""
     root, base = sb.workdir.rstrip("/"), pack["base"]
     path = f"/work/{name}"
@@ -34,12 +34,4 @@ def make(sb, pack: dict, name: str, apply_patch: str = ""):
     mapped = [path + p[len(root):] for p in pack.get("pypath", []) if p == root or p.startswith(root + "/")]
     if mapped:
         env["PYTHONPATH"] = ":".join(mapped)
-    tree = sb.at(path, env)
-    note = "ok"
-    if apply_patch:
-        try:
-            sb.write_text(f"/work/{name}.diff", apply_patch)
-            note = tree.exec(f"git apply --whitespace=nowarn /work/{name}.diff 2>&1 | tail -3", 60).get("output", "") or "patch applied"
-        except Exception as e:
-            note = f"patch not applied: {e}"
-    return tree, note
+    return sb.at(path, env), "ok"
