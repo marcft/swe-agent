@@ -52,10 +52,25 @@ Consequences for the design:
 ## Task containers
 
 Collected by `scripts/sbx.py recon` in a sandbox started exactly as the runner starts it
-(1 CPU, 4 GB, no network), plus one grading of a one-line no-op patch through the runner's own
-`evaluate_one.sh`. See the table at the end of this file, filled as images are rotated in.
+(1 CPU, 4 GB, no network), plus the grading times the runner itself recorded
+(`run_logs/evaluations.tsv`) over every archived run of this project:
 
-Findings so far:
+| Repository | Gradings | Fastest s | Median s | Slowest s |
+| --- | --- | --- | --- | --- |
+| ansible | 34 | 42 | 77 | 144 |
+| element-web | 52 | 37 | 65 | 166 |
+| flipt | 66 | 24 | 99 | 319 |
+| navidrome | 8 | 7 | 16 | 19 |
+| openlibrary | 40 | 3 | 8 | 13 |
+| qutebrowser | 28 | 9 | 15 | 21 |
+| teleport | 61 | 17 | 51 | 131 |
+| vuls | 69 | 0 | 184 | 686 |
+| webclients | 30 | 54 | 322 | 429 |
+
+Gradings run outside the 1-CPU limit but share this machine's four cores with five sandboxes, so
+the slow end of each range is contention, not the test suite.
+
+Findings:
 
 - Go images ship no warm build cache. On flipt a cold `go build ./...` took 425 s on the one
   CPU and 12 s warm; a cold `go vet` of one package took ~109 s. Disabling optimisation
@@ -64,7 +79,8 @@ Findings so far:
   (almost all of it Go compilation) and the grading 64 s. Wall-clock on Go tasks is a build
   problem, not a model problem.
 - Grading latency for a no-op patch: 60 s (flipt). It runs outside the 1-CPU limit.
-- Git history: the images checked so far have one ref and no commit outside `HEAD`'s ancestry
+- Git history: 13 of the 30 images were checked (the 10 held-out tasks, a3_04, a4_03, a4_04), by
+  counting only: each has one ref, no stash, and no commit outside `HEAD`'s ancestry
   (`git rev-list --all --not HEAD --count` = 0). The shell tool refuses history commands anyway.
 
 ## Disk

@@ -252,3 +252,17 @@ Frozen as tag `freeze-v2` at commit 7aeae04. The tag exists in the local reposit
 session's git proxy accepts pushes to the session branch and nothing else, so the commit hash is
 the reference. `git diff 7aeae04 -- assignment3/starter_code/src` must be empty for every
 held-out run.
+
+## Final check on the held-out set
+
+Eight runs with the frozen harness and its baselines; numbers in REPORT.md and results.tsv.
+Three ladder runs on the strong pairing: 8/10 each, $0.104, $0.095, $0.157 and 111.3, 110.5,
+128.2 s per solved, all inside the floor box and above the expert alone (6/10 at low and at high
+effort). Pessimistic pairing: 8/10, $0.115, 116.8 s. Standard alone: 8/10 (Haiku 5.5), 5/10
+(Haiku 4.5).
+
+Read honestly: on the held-out set the ladder did not solve more than the strong cheap model
+alone; it solved the same eight and paid for expert attempts on the two tasks nothing solves.
+Its gain is with the weak cheap tier (5 to 8). The second repair round never produced a pass in
+any ladder v2 run, tuning or held-out; that is the first thing to change next, and it was not
+changed here because it was learned from the held-out set.

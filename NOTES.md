@@ -2,6 +2,29 @@
 
 Running state for whoever picks this up next. Newest entries first.
 
+## 2026-11-29 (night): done; REPORT.md is the result
+
+**Outcome.** Frozen harness (`freeze-v2`, commit 7aeae04) on the held-out set, three runs:
+8/10 each, $0.104 / $0.095 / $0.157 and 111 / 110 / 128 s per solved, all inside the floor box;
+expert alone 6/10. Same harness with Haiku 4.5 as the cheap tier: 8/10, $0.115, 117 s. Full
+tables and caveats in `REPORT.md`; every run in `experiments/results.tsv`.
+
+**Checks passed.** `run_all.py --limit 0` in `assignment3/starter_code` (EGRESS OK, five
+preflights ok); `assignment3/starter_code/src.zip` built from the frozen tree (gitignored);
+`scripts/scan_src.py` clean; `git diff 7aeae04 -- assignment3/starter_code/src` empty.
+
+**For the owner.**
+
+- Everything is on branch `claude/exciting-hopper-rbop89`. `main` is untouched: the session may
+  only push to its own branch. The tag `freeze-v2` could not be pushed either (the session's git
+  proxy refused it); the commit hash is the reference.
+- Real spend: $51.62 of the $170 cap (`experiments/spend.json`); the 80% mark was never reached.
+- `runs/` (traces, grader output, patches of every run) exists only in the session's container.
+- Two held-out tasks (a3_00, a4_00) were solved by no configuration. Their grader logs were not
+  read. Worth a look by someone who may read them: a task defect and a hard task look the same
+  from the counts.
+- The first thing to do with more time is in REPORT.md under "What I would try next".
+
 ## 2026-11-29 (evening): ladder v2 frozen, held-out check in progress
 
 **State.** Seven experiment rounds are done (`experiments/ROUNDS.md`). The harness is ladder v2:
@@ -99,7 +122,7 @@ reasoning per round are in `experiments/ROUNDS.md`; numbers in `experiments/resu
   proxy.golang.org, which fail inside `docker build` here (TLS interception), so the "warm" image
   of task a4_11 was the pristine one in every run up to ladder v1/v2. `scripts/images.py` now
   builds it with the session CA bind-mounted; it takes effect at the next image rotation.
-- Git history in images: the three images checked have one ref and no commit outside HEAD's
+- Git history in images: 13 of 30 images checked (counts only), each with one ref and no commit outside HEAD's
   ancestry. The shell tool refuses history commands regardless.
 
 **Spending (real dollars, cap 170).** `python3 scripts/spend.py` writes `experiments/spend.json`.
