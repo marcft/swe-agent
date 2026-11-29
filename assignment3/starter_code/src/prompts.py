@@ -75,7 +75,14 @@ def steps_note(left: int) -> str:
     return f"{left} steps left. Finish the essential changes and call submit."
 
 
+# Parallel candidates on one task differ by sampling and by one line of approach guidance.
+APPROACHES = [
+    "",
+    "Approach for this attempt: before editing, read the existing tests that sit next to the code you will change; "
+    "the hidden tests follow the same conventions.",
+    "Approach for this attempt: create every item listed under Interface first, exactly as specified, then wire "
+    "them into the callers.",
+]
+
 NUDGE = "Continue with the tools. When the change is complete, call submit."
 REPEAT = "You have run this same command several times with the same result. Change approach."
-SNAPSHOT_NEWS = ("For your information: while your last command was running, the current state of your change was "
-                 "graded early. ")

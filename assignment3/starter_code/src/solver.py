@@ -9,7 +9,6 @@ resumed with feedback (the reading of a failed grading) on the same trajectory.
     out = a.resume(text)     # after a failed grading: same conversation, more steps
 """
 import json
-import queue
 import threading
 import time
 
@@ -50,11 +49,7 @@ class Attempt:
         self.started = None
         self.deadline = None
         self.last_patch = ""
-        self.inbox = queue.Queue()        # (patch, reading) of snapshots graded while this attempt works
-        self.known_failed = {}            # patch text -> reading, for versions already graded
-        self.tool_started = None          # when the tool call now running began (None between calls)
-        self.snap_checked = None          # the tool call a snapshot was last considered for
-        self.snapshots = 0
+        self.known_failed = {}            # patch text -> reading, for versions the ladder already graded
         self.last_status = ""
 
     # -- public --------------------------------------------------------------
@@ -64,6 +59,8 @@ class Attempt:
         return self._guarded()
 
     def resume(self, feedback: str, more_steps: int, more_secs: float) -> Outcome:
+        if self.last_patch:
+            self.known_failed[self.last_patch] = feedback
         if self.pending is not None:
             submit_id, results = self.pending
             self.pending = None
@@ -120,10 +117,6 @@ class Attempt:
                       calls=[{"name": c.name, "args": _clip(c.args)} for c in reply.calls])
             if not reply.calls:
                 idle += 1
-                news = self._drain_inbox()
-                if news:
-                    self.chat.add_user(news)
-                    continue
                 if idle > 2:
                     return Outcome("stalled")
                 self.chat.add_user(prompts.NUDGE if reply.stop != "max_tokens" else
@@ -141,11 +134,8 @@ class Attempt:
                         continue
                     text, is_err = "duplicate submit call ignored", True
                 else:
-                    t0 = self.tool_started = time.time()
-                    try:
-                        text, is_err = self.tools.run(c.name, c.args)
-                    finally:
-                        self.tool_started = None
+                    t0 = time.time()
+                    text, is_err = self.tools.run(c.name, c.args)
                     self._remember(c, is_err)
                     log.event("tool", attempt=self.name, it=it, name=c.name, secs=round(time.time() - t0, 2),
                               error=is_err, result=text[:4000])
@@ -158,7 +148,7 @@ class Attempt:
                 results.append((c.id, text, is_err))
             if submit is not None:
                 patch, kept, skipped = gate.build_patch(self.sb, self.pack["base"])
-                if patch and patch in self.known_failed:   # a snapshot of this very tree was already graded
+                if patch and patch in self.known_failed:   # unchanged since a grading that failed
                     text = "This exact version has already been graded. " + self.known_failed[patch]
                     log.tool_result(it, "submit", text, True)
                     results.append((submit.id, text, True))
@@ -188,17 +178,7 @@ class Attempt:
             elif secs_left < 45 and not getattr(self, "_time_warned", False):
                 self._time_warned = True
                 note = "Time is almost up. Call submit now with what you have."
-            note = (self._drain_inbox() + "\n" + note).strip()
             self.chat.add_results(results, note)
-
-    def _drain_inbox(self) -> str:
-        """News from the ladder: results of snapshots of this tree that were graded early."""
-        texts = []
-        while not self.inbox.empty():
-            patch, text = self.inbox.get()
-            self.known_failed[patch] = text
-            texts.append(prompts.SNAPSHOT_NEWS + text)
-        return "\n".join(texts)
 
     def _remember(self, call, is_err):
         if call.name in ("view", "edit"):

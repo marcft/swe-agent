@@ -47,9 +47,6 @@ DEFAULTS = {
     "bash_timeout_s": 120,
     "bash_timeout_max_s": 300,
     "gate_overrides": 2,            # after this many gate refusals a non-empty patch goes through
-    "speculate_after_s": 0,         # grade a snapshot of the tree once a tool call has run this long (0 = off)
-    "speculate_max": 2,             # snapshots per attempt
-    "self_audit": False,            # first submit returns the diff for a requirement-by-requirement check
 }
 
 

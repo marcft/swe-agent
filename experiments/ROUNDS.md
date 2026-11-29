@@ -76,3 +76,57 @@ are unchanged from the baseline, so solves should not move. Expect 15/15 and at 
 seconds per solve than 82-95 s on the Haiku 5.5 pairing.
 
 Run: `r3_spec_a`, then a repeat.
+
+Result. `r3_spec_a`: 13/15 solved, $0.0047 and 95.4 s per solved: no gain, two solves fewer.
+The two failures were not caused by the mechanism (one task was submitted untested after 19 s
+with no snapshot involved; the other produced the same wrong draft that failed in round 1), so
+the Haiku 5.5 pairing does flip after all: 2 of 45 task outcomes so far. But the mechanism did
+not pay either. Snapshot gradings ran while the sandboxes kept building, on a machine with four
+cores for five sandboxes and three graders: total grading time doubled (about 3,100 s against
+1,500 s in the baseline), single gradings took up to 688 s, and finished Python tasks queued
+80-190 s for a grading slot.
+
+Decision: reverted whole. Lesson: on a saturated machine a mechanism only saves time if it
+removes work; running the grader next to the local build adds work.
+
+## Round 4: grade before the first slow command (`pregrade`)
+
+Hypothesis. Same idea as round 3, arranged so that it removes work. When an attempt is about
+to run a build or test command (recognised by the command line: go build/vet/test, jest, tsc,
+pytest, make, a long sleep) and its tree holds an ungraded, parseable patch, the harness grades
+that patch first and only then runs the command. The sandbox is idle during the grading, so the
+grader has the CPU; a draft that passes ends the task before the slow command is ever run, and
+a draft that fails costs one grading and hands the agent the counts together with its command's
+output. Limited to toolchains whose builds are slow on one CPU (Go, TypeScript, JavaScript),
+two pre-gradings per attempt, and switched off inside a run once at least four have been seen
+and fewer than 40% passed (so a weak cheap tier does not flood the grading slots). Expect 15/15
+(within the flip rate) and at least 25% fewer seconds per solve than 82-95 s.
+
+Run: `r4_pregrade_a`, then a repeat.
+
+Result. `r4_pregrade_a`: 14/15 solved, $0.0052 and 82.7 s per solved, wall 1158 s (baseline
+1238-1430 s): inside the noise. Where the draft was right the task ended in a third of the time
+(72 s against 240 s on one Go task). Where it was not, each failed pre-grading cost 150-450 s,
+because a grader still shares four cores with four other busy sandboxes. The sum of per-task
+times fell by only 3-9%.
+
+Decision: reverted whole. Open question, not settled here: on a host with enough cores for the
+runner (five sandboxes plus three graders) a grading takes about a minute and the same mechanism
+should pay clearly. That needs a larger machine to measure and is listed under "next" in the report.
+
+Summary of rounds 1-4 (wall-clock on the strong cheap tier): nothing beat the plain loop. On
+this machine total CPU work is the limit, and the plain loop already does the least of it.
+
+## Round 5: the ladder on the weak cheap tier (`ladder_v1_45`)
+
+From here on the cheap tier is Haiku 4.5 (`CS2680_MODEL_STANDARD=claude-haiku-4-5`), the
+realistic proxy for a course standard model that solves about half the tasks. Baselines for
+this pairing: standard alone 6/15 ($0.027, 202 s), expert alone 11/15 ($0.145, 107 s).
+
+Hypothesis. The starting design as written (two standard candidates in parallel trees, 25 steps
+and 4 minutes each; the expert starts on a failed grading or after 4 minutes, with a brief and
+the candidates' diffs, 20 steps; one follow-up after a failed expert grading) solves at least
+12 of 15, for less than $0.145 per solved, in no more than about 200 s per solved. That would
+beat both single-model baselines on solves and on cost.
+
+Run: `ladder_v1_45_a`; a repeat if the result is close to a baseline.

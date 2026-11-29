@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 
-from . import config, context_pack, gate, prompts, trees
+from . import config, context_pack, prompts, trees
 from .governor import Governor
 from .llm import LLM
 from .sandbox import Sandbox
@@ -220,8 +220,9 @@ class TaskRunner:
         for i in range(n_std):
             tree = self.sb if i == 0 else self._tree(f"s{i}")
             if tree is not None:
-                self._launch(Attempt(f"s{i}", "standard", task, tree, self.pack, self.env,
-                                     cfg["standard_steps"], cfg["standard_secs"]))
+                self._launch(Attempt(f"s{i}", "standard", task, tree, self._pack_for(tree), self.env,
+                                     cfg["standard_steps"], cfg["standard_secs"],
+                                     prompts.APPROACHES[i % len(prompts.APPROACHES)]))
         expert_at = self.t0 + (cfg["expert_timer_s"] if n_std else 0) if cfg["expert"] else None
         while True:
             now = time.time()
@@ -229,8 +230,6 @@ class TaskRunner:
                 break
             if expert_at is not None and not self.expert_started and now >= expert_at:
                 self._start_expert()
-            if not self.grading_now and not self.ready:
-                self._speculate()
             if not self.grading_now and self.ready:
                 self._grade_next()
             if not self.running and not self.grading_now and not self.ready:
@@ -291,7 +290,7 @@ class TaskRunner:
                 if busy_main:
                     for n in list(self.running):
                         self.attempts[n].cancel.set()
-                self.sb.sh(f"git stash -u >/dev/null 2>&1; git checkout -- . 2>/dev/null; git clean -fdq 2>/dev/null", 60)
+                self.sb.sh("git stash -u >/dev/null 2>&1; git checkout -- . 2>/dev/null; git clean -fdq 2>/dev/null", 60)
                 tree = self.sb
         self.log.event("expert_start", tree=tree.workdir, after=round(time.time() - self.t0, 1), brief=brief[:6000])
         self._launch(Attempt("x0", "expert", self.task, tree, self._pack_for(tree), self.env,
@@ -350,9 +349,6 @@ class TaskRunner:
                 self.passed = True
                 return
             a = self.attempts[name]
-            if name in self.running:                    # a snapshot failed while its author is still at work
-                a.inbox.put((patch, prompts.oracle_reading(failed, total, None, out.kept)))
-                return
             soft_over = time.time() - self.t0 > self.cfg["task_soft_s"]
             prev = [f for n, f, t, _ in self.graded[:-1] if n == name]
             reading = prompts.oracle_reading(failed, total, prev[-1] if prev else None, out.kept)
@@ -365,32 +361,6 @@ class TaskRunner:
                 self._launch(a, resume=(reading, max(8, steps // 2), secs / 2))
             elif a.tier == "standard" and self.cfg["expert"] and not self.expert_started and not soft_over:
                 self._start_expert()
-
-    def _speculate(self):
-        """Grade a snapshot of an attempt's tree while it sits in a long tool call (a build, a test
-        run). The tree does not change during such a call, so the snapshot is the agent's current
-        draft: if it passes, the task ends minutes earlier; if it fails, the agent is told."""
-        after = self.cfg["speculate_after_s"]
-        if after <= 0 or self.agent.grading.free <= 0:
-            return
-        now = time.time()
-        for name in list(self.running):
-            a = self.attempts[name]
-            started = a.tool_started
-            if started is None or now - started < after or a.snap_checked == started or a.snapshots >= self.cfg["speculate_max"]:
-                continue
-            a.snap_checked = started
-            try:
-                patch, kept, _ = gate.build_patch(a.sb, self.pack["base"])
-            except Exception:
-                continue
-            if not patch.strip() or patch in self.graded_patches or not gate.parses(a.sb, kept):
-                continue
-            a.snapshots += 1
-            self.log.event("snapshot", attempt=name, patch_bytes=len(patch), files=[p for _, p in kept],
-                           after=round(now - self.t0, 1), tool_running_s=round(now - started, 1))
-            self.ready.append((name, Outcome("snapshot", patch, kept)))
-            return
 
     def _grade_next(self):
         name, out = self.ready.pop(0)
