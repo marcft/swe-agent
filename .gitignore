@@ -1,25 +1,17 @@
-# Course-provided code is fetched by scripts/bootstrap.sh, never committed.
+# The course's starter is fetched by scripts/bootstrap.sh. Only the harness's own files are tracked.
 /assignment3/*
 !/assignment3/starter_code/
 /assignment3/starter_code/*
 !/assignment3/starter_code/src/
+/assignment3/starter_code/src/__init__.py
+/assignment3/starter_code/src/sandbox.py
+/assignment3/starter_code/src/sandbox_server.py
 /vendor/
-/dev/
 
-# Runner outputs, caches and archives
-/.cache/
-**/run_logs/
-**/madsOpt_logs/
-**/pro_eval/
-**/.tasks/
-**/model_patch_*.diff
-**/run_all_results.md
-*.zip
-*.tar.gz
+# Local notes and experiments
+/local/
+
 __pycache__/
 *.pyc
-
-# Secrets never belong here
+*.zip
 .env
-.env.*
-*.key
