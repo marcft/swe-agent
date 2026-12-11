@@ -32,7 +32,7 @@ class LLM:
         time.sleep(slot - now)
 
     def chat(self, tier, messages, tools, log, turn):
-        """One completion. Returns (assistant message as a dict, finish reason)."""
+        """One completion. Returns (assistant message as a dict, finish reason, prompt tokens, dollars)."""
         if self.spent >= config.BUDGET_USD:
             raise BudgetExceeded()
         model = os.environ[tier.env]
@@ -41,22 +41,22 @@ class LLM:
             try:
                 response = self.client.chat.completions.create(
                     model=model, messages=messages, tools=tools, max_tokens=tier.max_tokens)
+                choice = response.choices[0]
                 break
-            except Exception as e:   # retry rate limits, server errors and dropped connections
+            except Exception as e:   # retry rate limits, server errors, dropped connections and empty replies
                 status = getattr(e, "status_code", None)
                 if attempt == config.RETRIES - 1 or (status and status < 500 and status != 429):
                     raise
                 backoff = min(60, 2 ** attempt * 2)
                 log.api_retry(turn, f"{type(e).__name__}: {e}"[:200], backoff)
                 time.sleep(backoff)
-        self._record(model, tier, response.usage, log, turn)
-        choice = response.choices[0]
+        cost = self._record(model, tier, response.usage, log, turn)
         message = {"role": "assistant", "content": choice.message.content or ""}
         if choice.message.tool_calls:
             message["tool_calls"] = [{"id": c.id, "type": "function",
                                       "function": {"name": c.function.name, "arguments": c.function.arguments}}
                                      for c in choice.message.tool_calls]
-        return message, choice.finish_reason
+        return message, choice.finish_reason, response.usage.prompt_tokens if response.usage else 0, cost
 
     def _record(self, model, tier, usage, log, turn):
         u = usage.model_dump() if usage else {}
@@ -73,6 +73,7 @@ class LLM:
             row["output"] += output
             row["usd"] += cost
         log.api_request(turn, prompt, output, prompt + output, model)
+        return cost
 
     def report(self):
         """One line per model on stderr: where the tokens and the money went."""

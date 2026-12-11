@@ -1,8 +1,9 @@
 """The agent: five workers take tasks until none are left.
 
-Each task goes to the standard model first. Whenever the model calls submit, the hidden tests grade
-the working tree. If the task still fails when the standard model runs out of turns or submissions,
-the expert model gets one attempt in a fresh context. The same loop serves both models.
+Each task goes through the attempts listed in config.STAGES, in order, until one passes. An attempt is
+the model working in a fresh context. Attempts go in pairs: a start on a clean tree, then a repair
+of the closest patch so far. Whenever the model calls submit, or has left its changes untouched for
+a few turns, the hidden tests grade the working tree.
 """
 
 import json
@@ -17,21 +18,20 @@ from .llm import LLM, BudgetExceeded
 from .sandbox import Sandbox
 
 SYSTEM = """\
-You are a software engineer fixing an issue in the repository in the current directory (1 CPU, no network).
+You are a software engineer fixing an issue in a repository (1 CPU, no network). Hidden tests decide whether the fix is right.
 
-Each turn costs several seconds, so make turns count:
-- Put several tool calls in one turn when they do not depend on each other. They run in order.
-- The first message already holds search results and file contents for the names in the task. Do not repeat those searches.
-- Read only what you need, then edit. You should normally be editing by your third or fourth turn.
+What the hidden tests check:
+- Every behaviour listed in <requirements>, edge cases, error messages, defaults and return types included.
+- The exact names, signatures and file paths in <interface>. Create or rename things so they match literally.
+- Behaviour the task does not mention must keep working.
 
-The fix:
-- Hidden tests check the behaviour in <requirements> and use the exact names, signatures and file paths in <interface>. Follow them literally.
-- Change source files only. Test files are replaced before grading, so editing or adding them has no effect.
-- Change files with the edit tool. Do not rewrite a whole file to change part of it. Keep scratch files in /tmp.
-- After editing, check that the code builds or imports, and run the closest existing test once: one package or one test file, never the whole suite. A first build can take minutes; let it finish instead of wrapping it in a timeout. Do not re-run a test without a change.
-- Keep your reasoning short. Do not draft code in prose; put it in edits.
+How to work:
+- The first message already holds search results and file contents for the names in the task. Do not repeat those searches; read more code only where you need it, and start editing within the first few turns. Independent tool calls can go in one turn.
+- Change source files with the edit tool. Do not rewrite a whole file to change part of it. Test files are reset before grading, so no part of the fix may live in them. Keep scratch files in /tmp.
+- Implement every requirement, not only the main one. Before you submit, go through <requirements> and <interface> line by line and write down, for each line, the function that satisfies it. Fix every line that has no answer.
+- Check that the code builds or imports, and run the existing tests for the files you changed: one package or one test file, never the whole suite. A first build can take minutes; let it finish instead of wrapping it in a timeout.
 
-When the fix is in place, call submit. It runs the hidden tests and reports how many fail. If some fail, you can keep working and submit again."""
+When every requirement is covered, call submit. It runs the hidden tests and reports how many fail. If some fail, you can keep working and submit again. If you leave your changes untouched for a few turns without submitting, the hidden tests are run for you."""
 
 TASK = """\
 The repository is at {workdir}, which is the working directory of every command.
@@ -61,13 +61,16 @@ The repository already contains an earlier attempt, shown below as a diff. {fail
 
 NUDGE = ("\n\n[harness] {turns} turns used and no file has changed. You have enough context: make your edits now, "
          "then submit. The hidden tests will tell you if something is missing.")
+AUTO = "\n\n[harness] The hidden tests were just run on the repository as it is now. {result}"
 CUT_OFF = ("[harness] Your reply was cut off at the output limit. Do not write long analysis or draft code in "
            "prose. Apply your changes with the edit tool, then call submit.")
 NO_CALL = "[harness] That reply had no tool call. Keep working with the tools, and call submit when the fix is in place."
 ALL_FAIL = ("All {total} hidden tests fail. That usually means the patch does not build or import, or a name, "
             "signature or file path from <interface> is missing or spelled differently. Check those first.")
-SOME_FAIL = ("{failed} of {total} hidden tests fail. Part of <requirements> is still unmet, or existing behaviour "
-             "broke. Check your code against each requirement, fix what does not match, and submit again.")
+SOME_FAIL = ("{failed} of {total} hidden tests fail. Something in <requirements> or <interface> is not met exactly, or "
+             "existing behaviour broke. Go through them line by line: for each line name the function that implements "
+             "it and compare edge cases, error messages, defaults and return types with the wording. Fix what does "
+             "not match exactly, then submit again.")
 
 
 def _log(msg: str):
@@ -79,6 +82,8 @@ class Agent:
         self.dispatcher = dispatcher
         self.llm = LLM()
         self.deadline = None            # set when the first task opens: that is when the run's clock starts
+        self.finished = 0               # tasks done so far
+        self.used = 0.0                 # seconds of worker time those tasks took
         self.lock = threading.Lock()
 
     def run(self):
@@ -110,6 +115,9 @@ class Agent:
                 _log(f"task {solver.k}: budget reached")
             except Exception as e:      # one broken task must not take the run down
                 _log(f"task {solver.k}: {type(e).__name__}: {e}")
+            with self.lock:
+                self.finished += 1
+                self.used += time.monotonic() - solver.started
             try:
                 self.dispatcher.done(solver.k, "solved" if solver.solved else "unsolved", solver.turn)
             except DispatcherShutdown:
@@ -122,14 +130,15 @@ class Solver:
     """One task: its sandbox, its trace, and the result of its last grading."""
 
     def __init__(self, agent: Agent, task: dict):
-        self.dispatcher, self.llm, self.task = agent.dispatcher, agent.llm, task
+        self.agent, self.dispatcher, self.llm, self.task = agent, agent.dispatcher, agent.llm, task
         self.k = task["task"]
         self.sb = Sandbox(task["sandbox_url"], task["workdir"])
         self.log = agent.dispatcher.logger(self.k)
-        self.deadline = min(agent.deadline, time.monotonic() + config.TASK_SECONDS)
-        self.turn = 0                   # model calls so far, both tiers
+        self.started = time.monotonic()
+        self.turn = 0                   # model calls so far, all attempts
         self.result = None              # (failed, total) from the last grading
         self.graded = ""                # diff signature of the tree that grading saw
+        self.closest = None             # (failed, total) of the best tree graded so far; its diff is kept in /tmp
 
     @property
     def solved(self) -> bool:
@@ -137,27 +146,37 @@ class Solver:
 
     def solve(self):
         tools.warm_up(self.sb)
-        self.attempt(config.STANDARD)
-        if self.solved:
-            return
-        earlier = ""
-        if self.result and 0 < self.result[0] < self.result[1]:     # a near miss: the expert repairs it
-            diff = self.sb.exec("git diff", timeout_s=120)["output"]
-            earlier = EARLIER.format(failed=self.result[0], total=self.result[1], diff=tools.clip(diff, 20_000))
-        else:                                                       # nothing worth keeping: start clean
+        for n, tier in enumerate(config.STAGES):    # every attempt has a fresh context
+            # The task may use an equal share of the workers' time that the finished tasks have left. It is read
+            # again before every attempt, so a hard task gets more attempts when other tasks finish early.
+            share = (config.WORKERS * config.RUN_SECONDS - self.agent.used) / max(1, config.TASKS - self.agent.finished)
+            until = min(self.agent.deadline, self.started + share)
+            if time.monotonic() >= until:
+                break
+            earlier = ""
+            if self.closest and n % 2:  # attempts go in pairs: a fresh start, then a repair of the closest patch so far
+                diff = self.sb.exec("git apply /tmp/closest.diff && git add -N . && git diff", timeout_s=120)["output"]
+                earlier = EARLIER.format(failed=self.closest[0], total=self.closest[1], diff=tools.clip(diff, 20_000))
+            self.attempt(tier, earlier, until)
+            if self.solved:
+                return
             self.sb.exec("git reset -q --hard && git clean -fdq", timeout_s=120)
-        self.attempt(config.EXPERT, earlier)
 
-    def attempt(self, tier: config.Tier, earlier: str = ""):
-        """One model works on the task until its hidden tests pass or a limit is reached."""
+    def attempt(self, tier: config.Tier, earlier: str = "", until: float = float("inf")):
+        """One model works on the task until its hidden tests pass, a limit (turns, money, context, time) is reached or it stops changing the code."""
         intro = TASK.format(context=tools.context(self.sb, self.task), **self.task) + earlier
         messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": intro}]
-        start, edited, gradings, silent = tools.diff_signature(self.sb), False, 0, 0
+        self.result = None
+        start = last = tools.diff_signature(self.sb)
+        silent = still = 0              # still: turns in a row that left the tree unchanged
+        # an equal share of the money left, so that an early task cannot spend what later ones need
+        money = (config.BUDGET_USD - self.llm.spent) / max(1, config.TASKS - self.agent.finished)
         for turn in range(1, tier.turns + 1):
-            if time.monotonic() > self.deadline:
+            if time.monotonic() > until:
                 break
             self.turn += 1
-            message, finish = self.llm.chat(tier, messages, tools.TOOLS, self.log, self.turn)
+            message, finish, size, cost = self.llm.chat(tier, messages, tools.TOOLS, self.log, self.turn)
+            money -= cost
             messages.append(message)
             calls = message.get("tool_calls")
             if not calls:               # the model wrote prose only: say so once or twice, then give up
@@ -167,55 +186,62 @@ class Solver:
                 messages.append({"role": "user", "content": CUT_OFF if finish == "length" else NO_CALL})
                 continue
             for call in calls:
-                text, graded = self.run_tool(call["function"]["name"], call["function"]["arguments"])
-                gradings += graded
+                text = self.run_tool(call["function"]["name"], call["function"]["arguments"])
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": text})
                 if self.solved:
                     return
-            if gradings >= tier.submissions:
-                break
-            if not edited:              # until the first change, remind the model to stop exploring
-                edited = tools.diff_signature(self.sb) != start
+            now = tools.diff_signature(self.sb)
+            still = still + 1 if now == last else 0
+            last = now
+            if now == start:            # no change yet: remind the model to stop exploring
                 late = turn - config.NUDGE_AFTER
-                if not edited and late >= 0 and late % config.NUDGE_EVERY == 0:
+                if late >= 0 and late % config.NUDGE_EVERY == 0:
                     messages[-1]["content"] += NUDGE.format(turns=turn)
+            elif now and now != self.graded and still >= config.GRADE_AFTER:
+                messages[-1]["content"] += AUTO.format(result=self.grade())   # the model stopped editing: grade for it
+                if self.solved:
+                    return
+            if size > config.CACHE_TOKENS / config.WORKERS or money < 0 or still >= config.STUCK_AFTER:
+                break
         self.grade()                    # out of turns or time: grade what is there, if it is new
 
     def run_tool(self, name: str, raw_args: str):
-        """Returns (text for the model, whether a grading ran)."""
+        """Runs one tool call and returns the text for the model."""
         try:
             args = json.loads(raw_args or "{}")
             if not isinstance(args, dict):
                 raise ValueError
         except ValueError:
-            return "The tool arguments were not valid JSON; nothing was run.", False
+            return "The tool arguments were not valid JSON; nothing was run."
         self.log.tool_call(self.turn, name, args)
-        graded = False
         if name == "bash":
             text, bad = tools.bash(self.sb, args)
         elif name == "edit":
             text, bad = tools.edit(self.sb, args)
         elif name == "submit":
-            text, graded = self.grade()
-            bad = False
+            text, bad = self.grade(), False
         else:
             text, bad = f"There is no tool named {name}.", True
         self.log.tool_result(self.turn, name, text, bad)
-        return text, graded
+        return text
 
     def grade(self):
         """Grade the working tree with the hidden tests, unless this exact tree was graded already."""
         signature = tools.diff_signature(self.sb)
         if not signature:
-            return "The repository has no changes yet, so there is nothing to grade.", False
+            return "The repository has no changes yet, so there is nothing to grade."
         if signature == self.graded:
-            return "Nothing has changed since the last submission; the result stands.", False
+            return "Nothing has changed since the last submission; the result stands."
         if not self.dispatcher.extract_patch(self.k):
-            return "The repository has no changes yet, so there is nothing to grade.", False
+            return "The repository has no changes yet, so there is nothing to grade."
         evaluation = self.dispatcher.evaluate(self.k)
         failed, total = evaluation["tests_failed"], evaluation["tests_total"]
         self.result, self.graded = (failed, total), signature
+        _log(f"task {self.k} turn {self.turn}: {failed} of {total} hidden tests fail")
         if failed == 0:
-            return "All hidden tests pass.", True
+            return "All hidden tests pass."
+        if failed < total and (self.closest is None or failed < self.closest[0]):
+            self.closest = (failed, total)      # the best tree so far, kept at the moment it was graded
+            self.sb.exec("git diff --binary > /tmp/closest.diff", timeout_s=120)
         self.dispatcher.continue_task(self.k)
-        return (ALL_FAIL if failed == total else SOME_FAIL).format(failed=failed, total=total), True
+        return (ALL_FAIL if failed == total else SOME_FAIL).format(failed=failed, total=total)
