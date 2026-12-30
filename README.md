@@ -1,17 +1,15 @@
 # swe-agent
 
-**A 343-line coding agent with one tool, `bash`. It solved 18 of 26 SWE-bench Pro tasks for $2.38 in total, using only a cheap model.**
+**19 of 26 SWE-bench Pro tasks solved for $2.12 in total. Rank 1 on the open ranking of Harvard's CS2680 coding-agent competition.**
 
-**The longer version it was cut down from is rank 1 on the open ranking of Harvard's CS2680 coding-agent competition**, with 19 solved for $2.12.
+![Open ranking: tasks solved against cost per solved task. This harness is the circled point, with 19 solved at $0.11 each.](assets/ranking.png)
 
-![Open ranking: tasks solved against cost per solved task. The circled point is the longer version of this harness, with 19 solved at $0.11 each.](assets/ranking.png)
+*Each dot is an entry; higher and further right is better. The circled one is this harness. Ranking as of 8 December 2026.*
 
-*Each dot is an entry; higher and further right is better. The circled one is the longer version, at 19 solved and $0.11 each. This version scored 18 at $0.13 and is not drawn, because the ranking shows one entry per account. Ranking as of 8 December 2026.*
-
-Rank 1 is the Pareto front: no other entry solves as many tasks for less. Eight entries are on it. Among all other accounts, the cheapest entry with 18 or more solved pays **2.5 times as much per task** as this version ($0.33 against $0.13).
+Rank 1 is the Pareto front: no other entry solves as many tasks for less. Eight entries are on it. The next cheapest entry with 19 solved pays **3.3 times as much per task** ($0.36 against $0.11).
 
 - **Cheap model only.** The competition also offers an expert model that costs about 25 times more per call. This harness never calls it.
-- **Almost nothing in it.** No edit tool, no context search, no sub-agents, no planner, no retrieval.
+- **Small and plain.** No framework, no sub-agents, no planner, no retrieval.
 - **Built from measurements.** 12 graded submissions and more than 20 local runs, failures included: [data.md](data.md).
 
 ## The idea
@@ -23,10 +21,10 @@ A cheap model does not fail a task for good. It has a chance on each attempt, so
 | 6 | Cheap model, then the expert on what was left | 15 | $0.4677 | $7.02 |
 | 7 | Cheap model only, up to 4 attempts | 15 | $0.1091 | $1.64 |
 | 8 | The same code as 7, uploaded again | 13 | $0.1157 | $1.50 |
-| 9 | Up to 8 attempts, 501 lines ([code](https://github.com/marcft/swe-agent/tree/f754a6c)) | 19 | $0.1115 | $2.12 |
-| **10** | **Up to 8 attempts, `bash` only, 343 lines (this code)** | **18** | **$0.1323** | **$2.38** |
+| **9** | **Cheap model only, up to 8 attempts** | **19** | **$0.1115** | **$2.12** |
+| 10 | The same idea with `bash` as the only tool | 18 | $0.1323 | $2.38 |
 
-Submissions 7 and 8 ran identical code and solved 19 different tasks between them, but only 9 in both. So the harness retries instead of paying for a stronger model. In submission 10, 8 of the 18 solves came after more than 200 model calls on the task.
+Submissions 7 and 8 ran identical code and solved 19 different tasks between them, but only 9 in both. That is why 9 retries instead of paying for a stronger model. 7 of its 19 solves came after more than 200 model calls on the task.
 
 ## How it works
 
@@ -38,16 +36,6 @@ Submissions 7 and 8 ran identical code and solved 19 different tasks between the
 
 Five tasks run in parallel, one thread each.
 
-## What was cut
-
-Submission 10 is submission 9 with these parts removed. It solved one task fewer, which is within the 2 solves that identical code has differed by.
-
-| Removed | Local result on 15 hard tasks |
-| --- | --- |
-| Repairing the closest earlier patch, and the reminder to edit | 12 solved without them, 11 with |
-| Context search, syntax check, `submit` tool, background build, refusal of `sleep` | 11 and 9 solved without them, 12 and 8 with |
-| `edit` tool | 10 solved without it, 9 with |
-
 ## What the measurements decided
 
 | Measured | So the harness |
@@ -58,14 +46,14 @@ Submission 10 is submission 9 with these parts removed. It solved one task fewer
 | Cached input costs 5% of fresh input, and the cache holds about 350,000 tokens | only appends to the history, and keeps each of the 5 conversations under 70,000 |
 | 3 requests a second were refused after 139 calls; 1.3 ran clean | paces all workers through one client |
 
-## How far to trust the 18
+## How far to trust the 19
 
 - It is one run. Identical code has differed by 2 solves, and two later variants scored 13 and 12.
 - The score is not comparable to published SWE-bench Pro results, because here the agent sees how many hidden tests fail.
 
 ## The code
 
-Everything is in `assignment3/starter_code/src/`, and it is the exact code of submission 10.
+`assignment3/starter_code/src/` holds submission 10, in 343 lines. The ranked run, submission 9, is [here](https://github.com/marcft/swe-agent/tree/f754a6c/assignment3/starter_code/src).
 
 | File | Holds |
 | --- | --- |

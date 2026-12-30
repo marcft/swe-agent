@@ -1,6 +1,6 @@
 # Data
 
-The numbers behind the [README](README.md): every graded submission, what each part of the harness is worth, its limits, and how the API behaves. The code in this repository is submission 10; the ranked entry is [submission 9](https://github.com/marcft/swe-agent/tree/f754a6c).
+The numbers behind the [README](README.md): every graded submission, what each part of the harness is worth, its limits, and how the API behaves. The ranked entry is submission 9; `src/` holds submission 10.
 
 - **Submissions** ran on the competition's machines, on 26 hidden tasks picked from SWE-bench Pro.
 - **Local runs** used an Apple Silicon laptop with emulated x86 images and other tasks. Most used the same 15 hard ones. Their solve counts are not leaderboard results, and their times are not reported.
@@ -18,8 +18,8 @@ The numbers behind the [README](README.md): every graded submission, what each p
 | 6 | Two cheap conversations sized to fit the cache, then the expert | 15 | $0.4677 | $7.02 | 3,802 |
 | 7 | Cheap model only, four attempts in two pairs | 15 | $0.1091 | $1.64 | 4,511 |
 | 8 | The same code as 7 | 13 | $0.1157 | $1.50 | 5,279 |
-| 9 | Up to eight attempts, and spare time goes to the hard tasks (the ranked entry) | 19 | $0.1115 | $2.12 | 7,112 |
-| **10** | **`bash` as the only tool, every attempt from a clean tree (this code)** | **18** | **$0.1323** | **$2.38** | **9,170** |
+| **9** | **Up to eight attempts, and spare time goes to the hard tasks** | **19** | **$0.1115** | **$2.12** | **7,112** |
+| 10 | `bash` as the only tool, every attempt from a clean tree | 18 | $0.1323 | $2.38 | 9,170 |
 | 11 | A different working method for each attempt, no cap on attempts | 13 | $0.2162 | $2.81 | 10,256 |
 | 12 | Cancelled after 8 of 26 tasks | | | | |
 | 13 | As 10, with a shorter prompt and the cache limit back | 12 | $0.2010 | $2.41 | 8,487 |
@@ -66,7 +66,7 @@ Rank 1 on 8 December 2026. An entry is on the front when no other beats it on bo
 
 | Part | Evidence |
 | --- | --- |
-| Context search, `edit` tool, syntax check, reminder to edit | 18 solved without them (submission 10), so they are not in this code |
+| Context search, `edit` tool, syntax check, reminder to edit | 18 solved with `bash` alone (submission 10) |
 | Repairing an earlier patch | The first repair solved 9 of 30 tasks, further repairs 0 of 14 (local); submission 10 solved 18 with no repairs |
 | A different method for each attempt | 17% of attempts solved, against 21% for plain ones (local); submission 11 solved 13 |
 | Showing later attempts the earlier diffs | 1 of 30 later attempts solved (local) |
