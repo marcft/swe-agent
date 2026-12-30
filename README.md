@@ -1,70 +1,70 @@
 # swe-agent
 
-A small coding-agent harness for SWE-bench Pro style tasks, written for the CS2680 Assignment 3
-harness competition. It fixes real repository issues through a black-box model API with a cheap
-"standard" model and a 25x more expensive "expert" model, and is judged on three numbers at once:
-tasks solved, dollars per solved task and wall-clock seconds per solved task.
+**19 of 26 SWE-bench Pro tasks solved for $2.12 in total. Rank 1 on the open ranking of Harvard's CS2680 coding-agent competition.**
 
-**Status: implemented, checked once, not yet benchmarked.** One run of the course's five starter
-tasks on a laptop solved 3 of 5 for $0.69 in model calls. That is a smoke test, not a result: five
-tasks, one run, and x86 task images emulated on ARM, so there are no usable times. The numbers
-below are measurements of the API and of model behaviour from small development trials, which is
-what the design is built on.
+![Open ranking: tasks solved against cost per solved task. This harness is the circled point, with 19 solved at $0.11 each.](assets/ranking.png)
 
-## Design
+*Each dot is an entry; higher and further right is better. The circled one is this harness. Ranking as of 8 December 2026.*
 
-One loop, cheap model first, hidden tests decide, expert only on failure.
+Rank 1 is the Pareto front: no other entry solves as many tasks for less. Eight entries are on it. The next cheapest entry with 19 solved pays **3.3 times as much per task** ($0.36 against $0.11).
 
-1. **Context before turn one, without a model call.** The harness greps the repository for the
-   names quoted in the task and includes the files the task's interface names.
-2. **The standard model works the task** with three tools: `bash`, `edit` (exact text
-   replacement) and `submit`. History is append-only and never compacted.
-3. **`submit` runs the hidden tests** and returns only how many fail. A pass ends the task; a fail
-   count goes back to the model, which keeps working.
-4. **The expert model gets one attempt** if the standard model runs out of turns or submissions.
-   It starts in a fresh context: on top of the earlier patch when that was a near miss, on a clean
-   tree otherwise. It runs the same loop with tighter limits.
-5. **Four guards, no model calls.** A reminder when no file has changed after six turns; a
-   recovery message when a reply is cut off at the output limit or has no tool call; build
-   handling (compile in the background at task start, long command timeouts, no sleep-polling);
-   and request pacing with retries.
-6. **A ledger** records fresh, cached and output tokens and dollars for every model call.
+- **Cheap model only.** The competition also offers an expert model that costs about 25 times more per call. This harness never calls it.
+- **About 500 lines of Python.** No framework, no sub-agents, no planner, no retrieval.
+- **Built from measurements.** 12 graded submissions and more than 20 local runs, failures included: [data.md](data.md).
 
-Five tasks run in parallel, one worker thread each.
+## The idea
 
-| File in `assignment3/starter_code/src/` | Holds |
+A cheap model does not fail a task for good. It has a chance on each attempt, so give it more attempts.
+
+| Submission | What it ran | Solved | Cost per solved task | Total |
+| --- | --- | --- | --- | --- |
+| 6 | Cheap model, then the expert on what was left | 15 | $0.4677 | $7.02 |
+| 7 | Cheap model only, up to 4 attempts | 15 | $0.1091 | $1.64 |
+| 8 | The same code as 7, uploaded again | 13 | $0.1157 | $1.50 |
+| **9** | **Cheap model only, up to 8 attempts** | **19** | **$0.1115** | **$2.12** |
+
+Submissions 7 and 8 ran identical code and solved 19 different tasks between them, but only 9 in both. That is why 9 retries instead of paying for a stronger model. 7 of its 19 solves came after more than 200 model calls on the task.
+
+## How it works
+
+1. **Gather context without a model call.** Search the repository for the names in the task and put the most relevant files in the first message.
+2. **Let the model work** with three tools: `bash`, `edit` and `submit`.
+3. **Grade early and often.** The competition lets an agent run the hidden tests and returns only how many fail. The harness does this on `submit`, or when the code has not changed for three turns.
+4. **Start over when stuck.** Attempts go in pairs: one on a clean tree, then one that repairs the closest patch so far.
+5. **Share the time.** Easy tasks finish early, and the time they leave goes to the hard ones.
+
+Five tasks run in parallel, one thread each.
+
+## What the measurements decided
+
+| Measured | So the harness |
 | --- | --- |
-| `agentic_loop.py` | Workers, the per-task flow, the loop, the prompts |
-| `tools.py` | `bash`, `edit`, the context gatherer |
-| `llm.py` | Pacing, retries, cost ledger |
-| `config.py` | Every tunable |
-| `sandbox.py`, `sandbox_server.py` | The course's sandbox client and server, fetched by `scripts/bootstrap.sh`, unchanged |
+| The expert took about $5.90 of a $7.02 run and solved at most 2 of its 15 tasks (estimate) | never calls it |
+| When the model's own last check was clean, the hidden tests still failed 223 of 238 times | grades by itself and reports the count |
+| Without a turn limit, 887 calls past turn 100 solved nothing | ends an attempt at 100 turns |
+| Cached input costs 5% of fresh input, and the cache holds about 350,000 tokens | only appends to the history, and keeps each of the 5 conversations under 70,000 |
+| 3 requests a second were refused after 139 calls; 1.3 ran clean | paces all workers through one client |
 
-## Why it looks like this
+## How far to trust the 19
 
-Each mechanism answers something measured in development trials against the course API (three of
-the five starter tasks, 21 short runs, a laptop). They are observations, not benchmark results.
+- It is one run. Identical code has differed by 2 solves, and two later variants scored 13 and 12.
+- Not every part is proven. A version with `bash` as its only tool solved 18 in 343 lines.
+- The score is not comparable to published SWE-bench Pro results, because here the agent sees how many hidden tests fail.
 
-| Observation | Consequence |
+## The code
+
+Everything is in `assignment3/starter_code/src/`, and it is the exact code of submission 9.
+
+| File | Holds |
 | --- | --- |
-| A turn costs about $0.0003 on the standard model and $0.0076 on the expert | Standard first; the expert only where it failed |
-| Prompt caching is automatic and cached input is billed at 5%; most runs sat at 96 to 98% cached input with append-only history | No compaction, no history rewriting |
-| On a Python task a 40-turn run spent 254 s waiting for the model and 6 s running commands | Turns are the time budget, so remove turns |
-| Both models issued one tool call per turn in 40 of 40 turns of a plain bash loop, and the standard model's first edit came at turn 30 | Gather context up front; remind the model to edit |
-| With gathered context and an edit tool the same model passed 4, 6 and 7 of 8 hidden tests, against 0 of 8 | Those two are the only additions to bash |
-| Forcing a tool call on every turn left both models exploring for 40+ turns with no edit | The models reason in their visible text; leave it alone |
-| The expert wrote 32,000 characters of analysis in one reply and edited nothing; told its reply was cut off, it solved a Go task in 17 turns | Cut-off recovery and a low output cap |
-| On a Go task the standard model lost over 1,000 s to cold builds, its own `timeout 30` wrappers and `sleep 60` polling (emulated x86, so pessimistic) | Background compile, long timeouts, refuse sleep |
-| 1.3 requests per second ran clean; 3 per second hit HTTP 429 after 139 calls | One paced client for all workers; no racing candidates |
-
-Things deliberately left out because nothing measured called for them: parallel candidate
-patches, sub-agents, planners, LLM summarisation, retrieval, cross-task memory and a third model
-tier.
+| `agentic_loop.py` | Workers, attempts, the loop, the prompts |
+| `tools.py` | `bash`, `edit`, the context search |
+| `llm.py` | Pacing, retries, the cost ledger |
+| `config.py` | Every limit and price |
 
 ## Running it
 
-The course's runner is not redistributed here; `scripts/bootstrap.sh` downloads it around `src/`.
-It needs Linux x86_64, Docker, Python 3.10+ and a course API key.
+You need Linux x86_64, Docker, Python 3.10+ and a course API key. The course's runner is not redistributed here; the first script downloads it around `src/`.
 
 ```bash
 bash scripts/bootstrap.sh
@@ -76,8 +76,4 @@ python3 evaluation_scripts/run_all.py --limit 0   # preflight, no model spend
 python3 evaluation_scripts/run_all.py
 ```
 
-## Rules this project follows
-
-General mechanisms only: nothing in `src/` keys on a task, repository, file path or test name. No
-gold patches or hidden tests. Numbers are reported only from runs actually made, with the machine
-they came from.
+Nothing in `src/` depends on a particular task, repository, file path or test name.
