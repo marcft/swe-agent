@@ -31,16 +31,16 @@ class LLM:
             self.next_slot = slot + 1 / config.REQUESTS_PER_S
         time.sleep(slot - now)
 
-    def chat(self, tier, messages, tools, log, turn):
-        """One completion. Returns (assistant message as a dict, finish reason, prompt tokens, dollars)."""
+    def chat(self, messages, tools, log, turn):
+        """One completion. Returns (assistant message as a dict, prompt tokens)."""
         if self.spent >= config.BUDGET_USD:
             raise BudgetExceeded()
-        model = os.environ[tier.env]
+        model = os.environ[config.MODEL]
         for attempt in range(config.RETRIES):
             self._pace()
             try:
                 response = self.client.chat.completions.create(
-                    model=model, messages=messages, tools=tools, max_tokens=tier.max_tokens)
+                    model=model, messages=messages, tools=tools, max_tokens=config.MAX_TOKENS)
                 choice = response.choices[0]
                 break
             except Exception as e:   # retry rate limits, server errors, dropped connections and empty replies
@@ -50,19 +50,19 @@ class LLM:
                 backoff = min(60, 2 ** attempt * 2)
                 log.api_retry(turn, f"{type(e).__name__}: {e}"[:200], backoff)
                 time.sleep(backoff)
-        cost = self._record(model, tier, response.usage, log, turn)
+        self._record(model, response.usage, log, turn)
         message = {"role": "assistant", "content": choice.message.content or ""}
         if choice.message.tool_calls:
             message["tool_calls"] = [{"id": c.id, "type": "function",
                                       "function": {"name": c.function.name, "arguments": c.function.arguments}}
                                      for c in choice.message.tool_calls]
-        return message, choice.finish_reason, response.usage.prompt_tokens if response.usage else 0, cost
+        return message, response.usage.prompt_tokens if response.usage else 0
 
-    def _record(self, model, tier, usage, log, turn):
+    def _record(self, model, usage, log, turn):
         u = usage.model_dump() if usage else {}
         prompt, output = u.get("prompt_tokens") or 0, u.get("completion_tokens") or 0
         cached = u.get("cached_tokens") or (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
-        fresh_price, cached_price, output_price = tier.price
+        fresh_price, cached_price, output_price = config.PRICE
         cost = ((prompt - cached) * fresh_price + cached * cached_price + output * output_price) / 1e6
         with self.lock:
             self.spent += cost
@@ -73,7 +73,6 @@ class LLM:
             row["output"] += output
             row["usd"] += cost
         log.api_request(turn, prompt, output, prompt + output, model)
-        return cost
 
     def report(self):
         """One line per model on stderr: where the tokens and the money went."""
